@@ -2,10 +2,13 @@ import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import type { FirebaseOptions } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaEnterpriseProvider, ReCaptchaV3Provider } from 'firebase/app-check';
+import type { AppCheck } from 'firebase/app-check';
 import * as firebaseAuth from 'firebase/auth';
 import { getAuth, initializeAuth } from 'firebase/auth';
 import type { Auth, Persistence } from 'firebase/auth';
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from 'firebase/firestore';
+import { resolveAppCheckConfig } from './appCheckConfig';
 
 /** Web app config from Firebase Console → Project settings → Your apps. These values are public by design; Security Rules protect the data. */
 const config: FirebaseOptions = {
@@ -20,6 +23,34 @@ const config: FirebaseOptions = {
 export const firebaseConfigured = !!(config.apiKey && config.authDomain && config.projectId && config.appId);
 
 export const app = firebaseConfigured ? (getApps().length ? getApp() : initializeApp(config)) : null;
+
+function createAppCheck(): AppCheck | null {
+  if (!app || Platform.OS !== 'web') return null;
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : undefined;
+  const cfg = resolveAppCheckConfig(
+    {
+      siteKey: process.env.EXPO_PUBLIC_FIREBASE_APP_CHECK_SITE_KEY,
+      provider: process.env.EXPO_PUBLIC_FIREBASE_APP_CHECK_PROVIDER,
+      debugToken: process.env.EXPO_PUBLIC_FIREBASE_APP_CHECK_DEBUG_TOKEN,
+    },
+    hostname,
+  );
+  if (!cfg.enabled) return null;
+  if (cfg.debugToken !== null && typeof globalThis !== 'undefined') {
+    (globalThis as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN = cfg.debugToken;
+  }
+  try {
+    const provider = cfg.provider === 'enterprise'
+      ? new ReCaptchaEnterpriseProvider(cfg.siteKey)
+      : new ReCaptchaV3Provider(cfg.siteKey);
+    return initializeAppCheck(app, { provider, isTokenAutoRefreshEnabled: true });
+  } catch {
+    return null;
+  }
+}
+
+export const appCheck = createAppCheck();
+export const appCheckConfigured = !!appCheck;
 
 // The React Native build of firebase/auth exports this at runtime, but the package's public typings are the web ones.
 const { getReactNativePersistence } = firebaseAuth as unknown as { getReactNativePersistence?: (storage: typeof AsyncStorage) => Persistence };
