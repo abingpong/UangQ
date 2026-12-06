@@ -37,8 +37,8 @@ const SLIDES = [
 export default function IntroScreen({ onFinish }: { onFinish: (next: Destination) => void }) {
   const { colors } = useTheme();
   const window = useWindowDimensions();
-  // The web build is a phone-width column (App.tsx), so a slide is never wider than that column.
-  const width = Platform.OS === 'web' ? Math.min(window.width, 440) : window.width;
+  // Keep full phone width on mobile browsers (< 600px) and phone column (440px) on desktop.
+  const width = Platform.OS === 'web' && window.width >= 600 ? 440 : window.width;
   const scroller = useRef<ScrollView>(null);
   const [index, setIndex] = useState(0);
   const last = index === SLIDES.length - 1;

@@ -73,7 +73,7 @@ export default function CaptureSheet({ visible, onClose, onChoose }: { visible: 
 
 const styles = StyleSheet.create({
   scrim: { flex: 1, backgroundColor: 'rgba(14,12,40,0.45)' },
-  sheet: { borderTopLeftRadius: radius.sheet, borderTopRightRadius: radius.sheet, paddingHorizontal: 18, paddingTop: 10, gap: 14, width: '100%', maxWidth: 440, alignSelf: 'center' },
+  sheet: { borderTopLeftRadius: radius.sheet, borderTopRightRadius: radius.sheet, paddingHorizontal: 18, paddingTop: 10, gap: 14, width: '100%', maxWidth: 599, alignSelf: 'center' },
   grabber: { width: 40, height: 5, borderRadius: 3, alignSelf: 'center', marginBottom: 2 },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   title: { fontFamily: fonts.display, fontSize: 20, letterSpacing: -0.4 },

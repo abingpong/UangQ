@@ -47,7 +47,7 @@ export default function WebCameraCapture({ onCapture, onPickGallery, onCancel }:
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
+        void videoRef.current.play().catch(() => {});
       }
       setState({ status: 'ready' });
     } catch (error) {
@@ -140,26 +140,30 @@ export default function WebCameraCapture({ onCapture, onPickGallery, onCancel }:
         </View>
       </View>
 
-      <View style={[styles.viewport, !cameraActive && styles.viewportHidden]}>
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-        />
-        <View pointerEvents="none" style={styles.guideOverlay}>
-          <View style={[styles.corner, styles.tl]} />
-          <View style={[styles.corner, styles.tr]} />
-          <View style={[styles.corner, styles.bl]} />
-          <View style={[styles.corner, styles.br]} />
-        </View>
-      </View>
-
-      {state.status === 'requesting' && (
-        <View style={[styles.statusBox, { backgroundColor: colors.bgInput }]}>
-          <ActivityIndicator color={colors.accent} />
-          <Text style={[styles.statusText, { color: colors.textSecondary }]}>Meminta izin kamera…</Text>
+      {state.status !== 'error' && (
+        <View style={styles.viewport}>
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            onLoadedMetadata={() => { void videoRef.current?.play().catch(() => {}); }}
+            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+          />
+          {cameraActive && (
+            <View pointerEvents="none" style={styles.guideOverlay}>
+              <View style={[styles.corner, styles.tl]} />
+              <View style={[styles.corner, styles.tr]} />
+              <View style={[styles.corner, styles.bl]} />
+              <View style={[styles.corner, styles.br]} />
+            </View>
+          )}
+          {state.status === 'requesting' && (
+            <View style={[styles.requestOverlay, { backgroundColor: colors.bgInput }]}>
+              <ActivityIndicator color={colors.accent} />
+              <Text style={[styles.statusText, { color: colors.textSecondary }]}>Meminta izin kamera…</Text>
+            </View>
+          )}
         </View>
       )}
 
@@ -210,11 +214,16 @@ const styles = StyleSheet.create({
     backgroundColor: '#0B0B14',
     position: 'relative',
   },
-  viewportHidden: {
-    width: 0,
-    height: 0,
-    opacity: 0,
+  requestOverlay: {
     position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    padding: 18,
   },
   guideOverlay: {
     position: 'absolute',

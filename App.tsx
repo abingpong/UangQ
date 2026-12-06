@@ -17,7 +17,7 @@ import { ThemeBackdrop } from './components/ThemeBackdrop';
 import ToastBanner from './components/ToastBanner';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import AppNavigator from './navigation/AppNavigator';
-import { View, StyleSheet, Platform } from 'react-native';
+import { View, StyleSheet, Platform, useWindowDimensions } from 'react-native';
 
 export default function App() {
   const [fontsLoaded, fontError] = useFonts({
@@ -53,6 +53,8 @@ if (Platform.OS === 'web' && typeof document !== 'undefined' && !document.getEle
 
 function AppFrame({ fontsReady }: { fontsReady: boolean }) {
   const { colors, themeStyle } = useTheme();
+  const { width } = useWindowDimensions();
+  const isDesktopWeb = Platform.OS === 'web' && width >= 600;
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
@@ -76,7 +78,7 @@ function AppFrame({ fontsReady }: { fontsReady: boolean }) {
 
   return (
     <View style={[styles.webWrapper, { backgroundColor: colors.bgPrimary }]}>
-      <View style={[styles.appContainer, { backgroundColor: colors.bgPrimary }]}>
+      <View style={[styles.appContainer, { backgroundColor: colors.bgPrimary, maxWidth: isDesktopWeb ? 440 : '100%' }]}>
         <ThemeBackdrop />
         <SafeAreaProvider>
           <ToastProvider>
@@ -105,8 +107,6 @@ const styles = StyleSheet.create({
   appContainer: {
     flex: 1,
     width: '100%',
-    // Phone-only: on a desktop browser the app stays a phone-width column.
-    maxWidth: Platform.OS === 'web' ? 440 : '100%',
     overflow: 'hidden',
   },
 });

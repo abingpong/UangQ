@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
-import { DarkTheme, DefaultTheme, NavigationContainer } from '@react-navigation/native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BackHandler, Platform, StyleSheet, Text, View } from 'react-native';
+import { DarkTheme, DefaultTheme, NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { fonts } from '../constants/type';
+import { ConfirmDialog } from '../components/FinanceUI';
 import { LogoMark } from '../components/Logo';
 import { Splash } from '../components/Splash';
+import { resolveHardwareBackAction } from '../lib/backNavigation';
 import { firebaseConfigured } from '../lib/firebase';
 
 import LoginScreen from '../screens/LoginScreen';
@@ -62,7 +64,52 @@ export default function AppNavigator({ fontsReady = true }: { fontsReady?: boole
   const { colors } = useTheme();
   const [seenIntro, setSeenIntro] = useState<boolean | null>(() => readInitialWebIntroSeen());
   const [splashDone, setSplashDone] = useState(false);
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
+  const exitConfirmRef = useRef(false);
+  const navigationRef = useNavigationContainerRef<RootStackParamList>();
   const finishSplash = useCallback(() => setSplashDone(true), []);
+
+  const armWebBackGuard = useCallback(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    if ((window.history.state as { uangqGuard?: boolean } | null)?.uangqGuard !== true) {
+      window.history.pushState({ uangqGuard: true }, '', window.location.href);
+    }
+  }, []);
+
+  const navigateBackOrConfirm = useCallback((): 'handled' | 'confirm' => {
+    if (!navigationRef.isReady()) return 'handled';
+    const action = resolveHardwareBackAction(navigationRef.getRootState());
+    if (action === 'go_back' && navigationRef.canGoBack()) {
+      navigationRef.goBack();
+      return 'handled';
+    }
+    if (action === 'go_home_tab') {
+      navigationRef.navigate('Main', { screen: 'Beranda' } as never);
+      return 'handled';
+    }
+    exitConfirmRef.current = true;
+    setExitConfirmOpen(true);
+    return 'confirm';
+  }, [navigationRef]);
+
+  const cancelExit = useCallback(() => {
+    exitConfirmRef.current = false;
+    setExitConfirmOpen(false);
+    armWebBackGuard();
+  }, [armWebBackGuard]);
+
+  const confirmExit = useCallback(() => {
+    exitConfirmRef.current = false;
+    setExitConfirmOpen(false);
+    if (Platform.OS === 'android') {
+      BackHandler.exitApp();
+      return;
+    }
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.history.back();
+      window.close();
+    }
+  }, []);
 
   useEffect(() => {
     if (seenIntro !== null) return;
@@ -95,10 +142,44 @@ export default function AppNavigator({ fontsReady = true }: { fontsReady?: boole
   }
 
   const ready = initialized && seenIntro !== null && fontsReady;
+
+  useEffect(() => {
+    if (!ready || !splashDone || Platform.OS !== 'web' || typeof window === 'undefined') return;
+    armWebBackGuard();
+    const onPopState = () => {
+      if (exitConfirmRef.current) {
+        exitConfirmRef.current = false;
+        setExitConfirmOpen(false);
+        return;
+      }
+      const outcome = navigateBackOrConfirm();
+      if (outcome === 'handled') {
+        armWebBackGuard();
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [ready, splashDone, armWebBackGuard, navigateBackOrConfirm]);
+
+  useEffect(() => {
+    if (!ready || !splashDone || Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (exitConfirmRef.current) {
+        confirmExit();
+        return true;
+      }
+      navigateBackOrConfirm();
+      return true;
+    });
+    return () => sub.remove();
+  }, [ready, splashDone, confirmExit, navigateBackOrConfirm]);
+
   if (!ready || !splashDone) return <Splash onDone={finishSplash} waiting={splashDone && !ready} />;
 
   return (
-    <NavigationContainer theme={navigationTheme}>
+    <NavigationContainer ref={navigationRef} theme={navigationTheme}>
       <Stack.Navigator screenOptions={{ headerShown: false, animation: 'fade_from_bottom' }}>
         {user ? (
           profile?.setupDone === false ? (
@@ -118,6 +199,16 @@ export default function AppNavigator({ fontsReady = true }: { fontsReady?: boole
           </Stack.Group>
         )}
       </Stack.Navigator>
+      {exitConfirmOpen && (
+        <ConfirmDialog
+          title="Keluar dari UangQ?"
+          message="Tekan tombol kembali sekali lagi atau ketuk Keluar untuk menutup aplikasi."
+          action="Keluar"
+          onConfirm={confirmExit}
+          onCancel={cancelExit}
+          onHardwareBack={confirmExit}
+        />
+      )}
     </NavigationContainer>
   );
 }

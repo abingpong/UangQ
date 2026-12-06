@@ -242,13 +242,13 @@ export function Card({ children, style, padded = true }: { children: ReactNode; 
   );
 }
 
-export function ConfirmDialog({ title, message, action, busy, onConfirm, onCancel }: {
-  title: string; message: string; action: string; busy?: boolean; onConfirm: () => void; onCancel: () => void;
+export function ConfirmDialog({ title, message, action, busy, onConfirm, onCancel, onHardwareBack }: {
+  title: string; message: string; action: string; busy?: boolean; onConfirm: () => void; onCancel: () => void; onHardwareBack?: () => void;
 }) {
   const { colors } = useTheme();
   const { t } = useLanguage();
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={() => { if (!busy) onCancel(); }}>
+    <Modal visible transparent animationType="fade" onRequestClose={() => { if (!busy) (onHardwareBack ?? onCancel)(); }}>
       <View style={styles.overlay}>
         <View
           accessibilityViewIsModal
