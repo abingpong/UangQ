@@ -10,6 +10,7 @@ export interface TransactionDraft {
   date: string | null;
   category: string | null;
   walletId?: string | null;
+  source?: 'local' | 'ai';
   confidence: 'high' | 'medium' | 'low';
   transcript: string | null;
 }

@@ -100,6 +100,7 @@ export function localDraft(
     date,
     category,
     walletId,
+    source: 'local',
     confidence: amount === null || !category ? 'low' : 'medium',
     transcript: text,
   };

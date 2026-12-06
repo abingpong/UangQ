@@ -270,5 +270,5 @@ export async function requestDraft(
       throw new Error(friendlyError(error));
     }
   }
-  return normalizeDraft(raw, request);
+  return { ...normalizeDraft(raw, request), source: 'ai' };
 }

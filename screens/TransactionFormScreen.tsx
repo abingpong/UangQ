@@ -62,6 +62,8 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
   const [manualOverride, setManualOverride] = useState(false);
   const [redoKey, setRedoKey] = useState(0);
   const [redoReceipt, setRedoReceipt] = useState<ReceiptImage | undefined>(undefined);
+  const [lastReceipt, setLastReceipt] = useState<ReceiptImage | undefined>(initialReceipt);
+  const [forceAiRedo, setForceAiRedo] = useState(false);
   const [loading, setLoading] = useState(() => Boolean(transactionId || !cachedWallets));
   const [loadError, setLoadError] = useState('');
   const [loadVersion, setLoadVersion] = useState(0);
@@ -155,8 +157,10 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
     setCaptured(null);
     setManualOverride(false);
     setRedoReceipt(undefined);
+    setLastReceipt(initialReceipt);
+    setForceAiRedo(false);
     setRedoKey(0);
-  }, [captureKey]);
+  }, [captureKey, initialReceipt]);
 
   const dedicatedMode: CaptureMode | undefined = captureMode === 'voice'
     ? 'voice'
@@ -304,6 +308,8 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
               focusedMode={dedicatedMode}
               autoStart={captureMode === 'manual' ? undefined : captureMode}
               initialReceipt={redoReceipt ?? initialReceipt}
+              forceAi={forceAiRedo}
+              onReceiptAsset={setLastReceipt}
               disabled={locked}
               categories={{ income: incomeCategories, expense: expenseCategories }}
               onDraft={applyCapture}
@@ -319,6 +325,8 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                   key={captureKey}
                   userId={userId}
                   wallets={eligibleWallets}
+                  forceAi={forceAiRedo}
+                  onReceiptAsset={setLastReceipt}
                   disabled={locked}
                   categories={{ income: incomeCategories, expense: expenseCategories }}
                   onDraft={applyCapture}
@@ -332,36 +340,58 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                       {captured.draft.amount === null
                         ? 'Nominal belum terbaca. Isi nominalnya, lalu periksa kolom lain.'
                         : captured.draft.confidence === 'low'
-                          ? `Terisi dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}, tetapi kurang yakin. Periksa nominal dan kategori.`
-                          : `Terisi dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}. Periksa lalu simpan untuk konfirmasi.`}
+                          ? `Terisi ${captured.draft.source === 'local' ? 'lokal ' : ''}dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}, tetapi kurang yakin. Periksa nominal dan kategori.`
+                          : `Terisi ${captured.draft.source === 'local' ? 'lokal ' : 'AI '}dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}${captured.draft.source === 'local' ? ' (0 kuota AI)' : ''}. Periksa lalu simpan.`}
                     </Text>
                     {!!captured.draft.transcript && <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>“{captured.draft.transcript}”</Text>}
                     {!!captured.draft.merchant && captured.kind === 'receipt' && <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>{captured.draft.merchant}</Text>}
                   </View>
                   {!locked && (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={captured.kind === 'receipt' ? 'Foto nota lagi' : 'Rekam ulang'}
-                      onPress={async () => {
-                        if (captured.kind === 'receipt' && Platform.OS === 'web') {
-                          const next = await pickWebReceiptImage().catch(() => null);
-                          if (!next) return;
-                          setRedoReceipt(next);
+                    <View style={styles.capturedActions}>
+                      {captured.kind === 'receipt' && captured.draft.source === 'local' && lastReceipt && (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Bantu baca nota dengan AI"
+                          onPress={() => {
+                            setRedoReceipt(lastReceipt);
+                            setForceAiRedo(true);
+                            setCaptured(null);
+                            setManualOverride(false);
+                            setRedoKey((k) => k + 1);
+                          }}
+                          hitSlop={6}
+                          style={[styles.aiAssistBtn, { backgroundColor: colors.bgCard, borderColor: colors.accent }]}
+                        >
+                          <Sparkles size={13} color={colors.accent} />
+                          <Text style={[styles.aiAssistText, { color: colors.accent }]}>Bantu AI</Text>
+                        </Pressable>
+                      )}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={captured.kind === 'receipt' ? 'Foto nota lagi' : 'Rekam ulang'}
+                        onPress={async () => {
+                          setForceAiRedo(false);
+                          if (captured.kind === 'receipt' && Platform.OS === 'web') {
+                            const next = await pickWebReceiptImage().catch(() => null);
+                            if (!next) return;
+                            setRedoReceipt(next);
+                            setLastReceipt(next);
+                            setCaptured(null);
+                            setManualOverride(false);
+                            setRedoKey((k) => k + 1);
+                            return;
+                          }
+                          setRedoReceipt(undefined);
                           setCaptured(null);
                           setManualOverride(false);
                           setRedoKey((k) => k + 1);
-                          return;
-                        }
-                        setRedoReceipt(undefined);
-                        setCaptured(null);
-                        setManualOverride(false);
-                        setRedoKey((k) => k + 1);
-                      }}
-                      hitSlop={8}
-                      style={[styles.redo, { backgroundColor: colors.bgCard }]}
-                    >
-                      <RotateCcw size={16} color={colors.textPrimary} />
-                    </Pressable>
+                        }}
+                        hitSlop={8}
+                        style={[styles.redo, { backgroundColor: colors.bgCard }]}
+                      >
+                        <RotateCcw size={16} color={colors.textPrimary} />
+                      </Pressable>
+                    </View>
                   )}
                 </View>
               )}
@@ -574,7 +604,10 @@ const styles = StyleSheet.create({
   captured: { flexDirection: 'row', gap: 10, padding: 12, borderRadius: radius.control + 2, alignItems: 'flex-start' },
   capturedText: { flex: 1, gap: 3 },
   capturedTitle: { fontFamily: fonts.semibold, fontSize: 13.5, lineHeight: 19 },
-  redo: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  capturedActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  aiAssistBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, height: 32, borderRadius: 999, borderWidth: 1 },
+  aiAssistText: { fontFamily: fonts.bold, fontSize: 11.5 },
+  redo: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   amountBox: { gap: 6, padding: 13 },
   segment: { flexDirection: 'row', borderRadius: radius.chip, padding: 3 },
   segmentItem: { flex: 1, minHeight: 36, borderRadius: radius.chip, alignItems: 'center', justifyContent: 'center' },
