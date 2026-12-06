@@ -17,11 +17,13 @@ import { parseReceiptText } from '../lib/localReceiptParser';
 import { localDateKey } from '../lib/transactionInput';
 import { ActionButton, Card, InlineNotice } from './FinanceUI';
 import PhraseDraft from './PhraseDraft';
+import WebCameraCapture from './WebCameraCapture';
 import { fonts, radius } from '../constants/type';
 
 export type CaptureMode = 'receipt' | 'voice';
 type Phase =
   | { name: 'idle' }
+  | { name: 'camera'; useAi?: boolean }
   | { name: 'recording' }
   | { name: 'listening' }
   | { name: 'reading'; kind: CaptureMode; local?: boolean }
@@ -257,13 +259,17 @@ export default function QuickCapture({
         message: `Batas AI harian (${quotaStatus.limit}×) tercapai. Gunakan tulis/dikte kalimat lokal di bawah (0 kuota AI) atau isi manual.`,
       });
     }
+    if (source === 'camera' && Platform.OS === 'web') {
+      setPhase({ name: 'camera', useAi: useAiOverride });
+      return;
+    }
     try {
-      if (source === 'camera' && Platform.OS !== 'web') {
+      if (source === 'camera') {
         const permission = await ImagePicker.requestCameraPermissionsAsync();
         if (!permission.granted) return setPhase({ name: 'error', kind: 'receipt', message: 'Izin kamera ditolak. Pilih foto dari galeri, atau isi manual.' });
       }
       const options: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], quality: 0.85 };
-      const result = Platform.OS === 'web' || source === 'library'
+      const result = source === 'library'
         ? await ImagePicker.launchImageLibraryAsync(options)
         : await ImagePicker.launchCameraAsync(options);
       const asset = result.assets?.[0];
@@ -449,9 +455,7 @@ export default function QuickCapture({
       void startRecording();
       return;
     }
-    if (Platform.OS !== 'web') {
-      void pickReceipt(autoStart === 'library' ? 'library' : 'camera');
-    }
+    void pickReceipt(autoStart === 'library' ? 'library' : 'camera');
   }, [autoStart, initialReceipt, disabled, forceAi]);
 
   const liveSpeechPreview = useMemo(() => {
@@ -460,7 +464,7 @@ export default function QuickCapture({
   }, [phase.name, liveSpeech, categories, wallets]);
 
   const seconds = Math.floor(recorderState.durationMillis / 1000);
-  const busy = phase.name === 'reading' || phase.name === 'recording' || phase.name === 'listening' || !!disabled;
+  const busy = phase.name === 'camera' || phase.name === 'reading' || phase.name === 'recording' || phase.name === 'listening' || !!disabled;
   const remainingQuota = quotaStatus?.remaining ?? AI_DAILY_LIMIT;
   const quotaLimit = quotaStatus?.limit ?? AI_DAILY_LIMIT;
   const quotaExhausted = remainingQuota <= 0;
@@ -502,6 +506,26 @@ export default function QuickCapture({
       </View>
     </View>
   );
+
+  if (phase.name === 'camera') {
+    const useAi = phase.useAi;
+    return (
+      <WebCameraCapture
+        onCapture={(asset) => {
+          setPhase({ name: 'idle' });
+          void handleReceiptAsset(asset, useAi);
+        }}
+        onPickGallery={() => {
+          setPhase({ name: 'idle' });
+          void pickReceipt('library', useAi);
+        }}
+        onCancel={() => {
+          if (focusedMode === 'receipt' && onCancel) onCancel();
+          else setPhase({ name: 'idle' });
+        }}
+      />
+    );
+  }
 
   if (phase.name === 'listening') {
     const ring = { transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.7] }) }], opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.45, 0] }) };
@@ -672,21 +696,19 @@ export default function QuickCapture({
           />
         )}
         <ActionButton
-          label={Platform.OS === 'web' ? 'Pilih atau foto nota' : 'Buka kamera'}
+          label="Buka kamera"
           disabled={disableReceiptPick}
           onPress={() => void pickReceipt('camera')}
           icon={<Camera size={18} color={colors.onAccent} />}
         />
-        {Platform.OS !== 'web' && (
-          <ActionButton
-            size="sm"
-            label="Pilih nota dari galeri"
-            variant="secondary"
-            disabled={disableReceiptPick}
-            onPress={() => void pickReceipt('library')}
-            icon={<ImageUp size={17} color={colors.textPrimary} />}
-          />
-        )}
+        <ActionButton
+          size="sm"
+          label="Upload foto dari galeri"
+          variant="secondary"
+          disabled={disableReceiptPick}
+          onPress={() => void pickReceipt('library')}
+          icon={<ImageUp size={17} color={colors.textPrimary} />}
+        />
         {onSwitchManual && (
           <ActionButton
             size="sm"
@@ -733,11 +755,9 @@ export default function QuickCapture({
       {statusBar}
       <View style={styles.tiles}>
         {tile('voice', Mic, 'Rekam suara', hasLocalSpeech ? 'Lokal di perangkat' : 'Ucapkan transaksinya', [colors.gradient[0], '#7C3AED'], () => void startRecording())}
-        {tile('receipt', Camera, 'Foto struk', LOCAL_OCR_SUPPORTED ? 'OCR lokal (0 kuota)' : Platform.OS === 'web' ? 'Kamera atau file' : 'Buka kamera', ['#047857', '#0F766E'], () => void pickReceipt('camera'))}
+        {tile('receipt', Camera, 'Foto struk', LOCAL_OCR_SUPPORTED ? 'Kamera & OCR lokal' : 'Buka kamera', ['#047857', '#0F766E'], () => void pickReceipt('camera'))}
       </View>
-      {Platform.OS !== 'web' && (
-        <ActionButton size="sm" label="Pilih struk dari galeri" variant="secondary" disabled={busy} onPress={() => void pickReceipt('library')} icon={<ImageUp size={17} color={colors.textPrimary} />} />
-      )}
+      <ActionButton size="sm" label="Upload foto dari galeri" variant="secondary" disabled={busy} onPress={() => void pickReceipt('library')} icon={<ImageUp size={17} color={colors.textPrimary} />} />
       {phase.name === 'error' && <InlineNotice message={phase.message} />}
       {retryAsset && !quotaExhausted && (
         <ActionButton

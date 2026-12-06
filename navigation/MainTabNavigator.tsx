@@ -1,12 +1,11 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { Easing, Platform, StyleSheet, View } from 'react-native';
+import { Easing, StyleSheet, View } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import type { BottomTabBarProps, BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import type { NavigatorScreenParams } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useTheme } from '../context/ThemeContext';
 import { TourProvider } from '../context/TourContext';
-import { pickWebReceiptImage } from '../lib/capture';
 import type { ReceiptImage } from '../lib/capture';
 import type { CaptureChoice } from '../components/CaptureSheet';
 import AnimatedTabBar from '../components/AnimatedTabBar';
@@ -115,18 +114,8 @@ function MainTabContent() {
   const closeFan = useCallback(() => setFanOpen(false), []);
   const toggleFan = useCallback(() => setFanOpen((open) => !open), []);
 
-  const choose = useCallback(async (choice: CaptureChoice) => {
+  const choose = useCallback((choice: CaptureChoice) => {
     setFanOpen(false);
-    if (choice === 'receipt' && Platform.OS === 'web') {
-      const receipt = await pickWebReceiptImage().catch(() => null);
-      if (!receipt) return;
-      tabs.current?.navigate('Beranda', {
-        screen: 'TransactionForm',
-        params: { capture: 'receipt', receipt, at: Date.now() },
-        initial: false,
-      });
-      return;
-    }
     tabs.current?.navigate('Beranda', {
       screen: 'TransactionForm',
       params: { capture: choice, at: Date.now() },

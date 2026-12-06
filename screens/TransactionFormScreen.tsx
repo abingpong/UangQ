@@ -11,7 +11,6 @@ import DatePickerField from '../components/DatePickerField';
 import { ProviderLogo } from '../components/ProviderLogo';
 import QuickCapture from '../components/QuickCapture';
 import type { CaptureMode } from '../components/QuickCapture';
-import { pickWebReceiptImage } from '../lib/capture';
 import type { ReceiptImage, TransactionDraft } from '../lib/capture';
 import { fonts, radius } from '../constants/type';
 import { resolveProvider } from '../constants/theme';
@@ -369,18 +368,8 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={captured.kind === 'receipt' ? 'Foto nota lagi' : 'Rekam ulang'}
-                        onPress={async () => {
+                        onPress={() => {
                           setForceAiRedo(false);
-                          if (captured.kind === 'receipt' && Platform.OS === 'web') {
-                            const next = await pickWebReceiptImage().catch(() => null);
-                            if (!next) return;
-                            setRedoReceipt(next);
-                            setLastReceipt(next);
-                            setCaptured(null);
-                            setManualOverride(false);
-                            setRedoKey((k) => k + 1);
-                            return;
-                          }
                           setRedoReceipt(undefined);
                           setCaptured(null);
                           setManualOverride(false);

@@ -83,7 +83,7 @@ export function Splash({ onDone, waiting }: { onDone: () => void; waiting: boole
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  screen: { flex: 1, width: '100%', height: '100%', alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   rings: { position: 'absolute', right: -140, top: -60, pointerEvents: 'none' },
   center: { alignItems: 'center', gap: 6 },
   tile: {

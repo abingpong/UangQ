@@ -43,9 +43,10 @@ if (Platform.OS === 'web' && typeof document !== 'undefined' && !document.getEle
   const style = document.createElement('style');
   style.id = 'uangq-web-chrome';
   style.textContent = [
+    'html, body, #root { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; overflow: hidden !important; scrollbar-gutter: auto !important; }',
     'input::-ms-reveal, input::-ms-clear { display: none; }',
-    '* { -webkit-tap-highlight-color: transparent; scrollbar-width: none; -ms-overflow-style: none; }',
-    '*::-webkit-scrollbar { display: none; width: 0; height: 0; }',
+    '* { -webkit-tap-highlight-color: transparent; scrollbar-width: none !important; -ms-overflow-style: none !important; }',
+    '*::-webkit-scrollbar, html::-webkit-scrollbar, body::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; background: transparent !important; }',
   ].join(' ');
   document.head.appendChild(style);
 }
@@ -55,6 +56,8 @@ function AppFrame({ fontsReady }: { fontsReady: boolean }) {
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    document.documentElement.style.backgroundColor = colors.bgPrimary;
+    document.body.style.backgroundColor = colors.bgPrimary;
     let tag = document.getElementById('uangq-dynamic-theme') as HTMLStyleElement | null;
     if (!tag) {
       tag = document.createElement('style');
@@ -69,7 +72,7 @@ function AppFrame({ fontsReady }: { fontsReady: boolean }) {
       `input, textarea { caret-color: ${colors.accent}; }`,
       fontRule,
     ].filter(Boolean).join(' ');
-  }, [colors.accent, themeStyle]);
+  }, [colors.accent, colors.bgPrimary, themeStyle]);
 
   return (
     <View style={[styles.webWrapper, { backgroundColor: colors.bgPrimary }]}>
@@ -95,7 +98,9 @@ function AppFrame({ fontsReady }: { fontsReady: boolean }) {
 const styles = StyleSheet.create({
   webWrapper: {
     flex: 1,
+    width: '100%',
     alignItems: 'center',
+    overflow: 'hidden',
   },
   appContainer: {
     flex: 1,
