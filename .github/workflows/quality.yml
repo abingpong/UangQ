@@ -1,0 +1,29 @@
+name: Quality checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:web
+        env:
+          EXPO_NO_DOTENV: 1
+          EXPO_NO_TELEMETRY: 1
+          EXPO_PUBLIC_FIREBASE_API_KEY: build-fixture
+          EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: build-fixture.firebaseapp.com
+          EXPO_PUBLIC_FIREBASE_PROJECT_ID: build-fixture
+          EXPO_PUBLIC_FIREBASE_APP_ID: 1:0:web:0

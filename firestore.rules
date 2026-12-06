@@ -1,0 +1,65 @@
+rules_version = '2';
+
+// UangQ data lives under users/{uid}. Only the owner can read or write it, and every
+// transaction write must move its wallet balance by exactly the transaction's amount
+// in the same atomic commit, so the balances shown always match the ledger.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function isMoney(value) { return value is int && value >= -9007199254740991 && value <= 9007199254740991; }
+    match /users/{uid} {
+      function validProfile(data) {
+        return data.keys().hasOnly(['name', 'email', 'setupDone', 'createdAt'])
+          && data.get('setupDone', false) is bool
+          && (data.get('name', null) == null || (data.name is string && data.name.size() <= 40));
+      }
+
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && validProfile(request.resource.data);
+
+      function accountPath(id) { return /databases/$(database)/documents/users/$(uid)/accounts/$(id); }
+      // The wallet's balance after this commit equals its balance before plus the change.
+      function moved(id, change) { return getAfter(accountPath(id)).data.balance == get(accountPath(id)).data.balance + change; }
+      function signedAmount(t) { return t.type == 'income' ? t.amount : -t.amount; }
+
+      match /accounts/{accountId} {
+        function validAccount(data) {
+          return data.keys().hasOnly(['name', 'type', 'providerCode', 'balance', 'archivedAt', 'createdAt'])
+            && data.name is string && data.name.trim().size() > 0 && data.name.size() <= 80
+            && data.type in ['cash', 'bank', 'ewallet', 'investment']
+            && (data.providerCode == null || data.providerCode is string)
+            && isMoney(data.balance)
+            && (data.archivedAt == null || data.archivedAt is timestamp);
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validAccount(request.resource.data) && request.resource.data.archivedAt == null;
+        allow update: if isOwner(uid) && validAccount(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archivedAt', 'balance']);
+      }
+
+      match /transactions/{transactionId} {
+        function validTransaction(data) {
+          return data.keys().hasOnly(['accountId', 'accountName', 'category', 'type', 'amount', 'notes', 'date', 'createdAt', 'updatedAt'])
+            && data.accountId is string && exists(accountPath(data.accountId))
+            && data.accountName is string
+            && data.category is string && data.category.size() > 0 && data.category.size() <= 40
+            && data.type in ['income', 'expense']
+            && data.amount is int && data.amount > 0 && data.amount <= 9007199254740991
+            && (data.notes == null || (data.notes is string && data.notes.size() <= 300))
+            && data.date is timestamp && data.date <= request.time + duration.value(1, 'd');
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validTransaction(request.resource.data)
+          && moved(request.resource.data.accountId, signedAmount(request.resource.data));
+        allow delete: if isOwner(uid) && moved(resource.data.accountId, -signedAmount(resource.data));
+        allow update: if isOwner(uid) && validTransaction(request.resource.data) && (
+          (request.resource.data.accountId == resource.data.accountId
+            && moved(resource.data.accountId, signedAmount(request.resource.data) - signedAmount(resource.data)))
+          || (request.resource.data.accountId != resource.data.accountId
+            && moved(resource.data.accountId, -signedAmount(resource.data))
+            && moved(request.resource.data.accountId, signedAmount(request.resource.data))));
+      }
+    }
+  }
+}

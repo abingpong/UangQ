@@ -1,168 +1,174 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-type ThemeType = 'dark' | 'light' | 'ocean' | 'forest';
+/** "terang" is the soft indigo day theme; "gelap" is the night theme. */
+export type ThemeType = 'terang' | 'gelap';
 
-interface ThemeColors {
-  bgPrimary: string;
-  bgCard: string;
+export interface ThemeColors {
+  bgPrimary: string; // screen ground
+  bgCard: string; // raised white surface
   bgInput: string;
   bgTabBar: string;
   bgModal: string;
   textPrimary: string;
   textSecondary: string;
   textMuted: string;
+  accent: string; // primary actions, selection, focus
+  accentSoft: string; // tinted fill behind accent icons and selected chips
+  /** @deprecated alias of accent kept for older screens */
   purple: string;
-  green: string;
-  red: string;
-  border: string;
+  onAccent: string;
+  /** Balance card gradient, start to end. */
+  gradient: readonly [string, string, string];
+  note: string; // solid fallback of the gradient
+  noteInk: string; // text on the gradient
+  noteSoft: string; // secondary text on the gradient
+  green: string; // income
+  red: string; // expenses, errors and destructive actions
+  border: string; // hairline rules
+  shadow: string;
   tabActive: string;
   tabInactive: string;
   greenBg: string;
   redBg: string;
-  blueBright: string;
-  yellow: string;
+  dark: boolean;
+}
+
+/** Wallet identity colours, constant across themes and screens. */
+export const WALLET_COLORS = ['#5B47E0', '#0E9F6E', '#E8730C', '#0284C7', '#DB2777', '#7C3AED'] as const;
+
+export function walletColor(index: number) {
+  return WALLET_COLORS[((index % WALLET_COLORS.length) + WALLET_COLORS.length) % WALLET_COLORS.length];
+}
+
+/** Two-letter code for a wallet. */
+export function walletCode(name: string) {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const code = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? '?').slice(0, 2);
+  return code.toUpperCase();
 }
 
 const THEMES: Record<ThemeType, ThemeColors> = {
-  dark: {
-    bgPrimary: '#0f0d2e',
-    bgCard: '#1a1744',
-    bgInput: '#231f54',
-    bgTabBar: '#161438',
-    bgModal: '#120f30',
-    textPrimary: '#ffffff',
-    textSecondary: '#9e9cb8',
-    textMuted: '#6b6991',
-    purple: '#7c5cfc',
-    green: '#00e676',
-    red: '#ff5252',
-    border: '#2a2660',
-    tabActive: '#7c5cfc',
-    tabInactive: '#6b6991',
-    greenBg: 'rgba(0, 230, 118, 0.15)',
-    redBg: 'rgba(255, 82, 82, 0.15)',
-    blueBright: '#7c8cf8',
-    yellow: '#ffd600',
+  terang: {
+    bgPrimary: '#F3F3FA',
+    bgCard: '#FFFFFF',
+    bgInput: '#F5F5FB',
+    bgTabBar: '#FFFFFF',
+    bgModal: '#FFFFFF',
+    textPrimary: '#16162E',
+    textSecondary: '#55556E',
+    textMuted: '#6B6B85',
+    accent: '#5B47E0',
+    accentSoft: '#ECE9FD',
+    purple: '#5B47E0',
+    onAccent: '#FFFFFF',
+    gradient: ['#4F46E5', '#6D4AEB', '#8B5CF6'],
+    note: '#5B47E0',
+    noteInk: '#FFFFFF',
+    noteSoft: '#E2DEFF',
+    green: '#14804A',
+    red: '#D02F3C',
+    border: '#E7E7F1',
+    shadow: '#2A2470',
+    tabActive: '#5B47E0',
+    tabInactive: '#7A7A93',
+    greenBg: '#E6F6EC',
+    redBg: '#FDECEE',
+    dark: false,
   },
-  light: {
-    bgPrimary: '#f8fafc',
-    bgCard: '#ffffff',
-    bgInput: '#f1f5f9',
-    bgTabBar: '#ffffff',
-    bgModal: '#ffffff',
-    textPrimary: '#0f172a',
-    textSecondary: '#64748b',
-    textMuted: '#94a3b8',
-    purple: '#4f46e5',
-    green: '#10b981',
-    red: '#ef4444',
-    border: '#e2e8f0',
-    tabActive: '#4f46e5',
-    tabInactive: '#94a3b8',
-    greenBg: 'rgba(16, 185, 129, 0.1)',
-    redBg: 'rgba(239, 68, 68, 0.1)',
-    blueBright: '#3b82f6',
-    yellow: '#f59e0b',
+  gelap: {
+    bgPrimary: '#0F0F1A',
+    bgCard: '#1A1A2B',
+    bgInput: '#232338',
+    bgTabBar: '#17172A',
+    bgModal: '#1F1F33',
+    textPrimary: '#F2F2FA',
+    textSecondary: '#B7B7CE',
+    textMuted: '#9C9CB8',
+    accent: '#9A8CFF',
+    accentSoft: '#2A2650',
+    purple: '#9A8CFF',
+    onAccent: '#14102E',
+    gradient: ['#3730A3', '#5B35C8', '#7C3AED'],
+    note: '#4C35B8',
+    noteInk: '#FFFFFF',
+    noteSoft: '#D9D3FF',
+    green: '#4ADE80',
+    red: '#FF7F8A',
+    border: '#2B2B42',
+    shadow: '#000000',
+    tabActive: '#9A8CFF',
+    tabInactive: '#9C9CB8',
+    greenBg: '#16301F',
+    redBg: '#3A1A22',
+    dark: true,
   },
-  ocean: {
-    bgPrimary: '#0f172a',
-    bgCard: '#1e293b',
-    bgInput: '#334155',
-    bgTabBar: '#0f172a',
-    bgModal: '#1e293b',
-    textPrimary: '#f8fafc',
-    textSecondary: '#94a3b8',
-    textMuted: '#64748b',
-    purple: '#0ea5e9',
-    green: '#10b981',
-    red: '#f43f5e',
-    border: '#334155',
-    tabActive: '#0ea5e9',
-    tabInactive: '#64748b',
-    greenBg: 'rgba(16, 185, 129, 0.15)',
-    redBg: 'rgba(244, 63, 94, 0.15)',
-    blueBright: '#3b82f6',
-    yellow: '#eab308',
-  },
-  forest: {
-    bgPrimary: '#14532d',
-    bgCard: '#166534',
-    bgInput: '#15803d',
-    bgTabBar: '#14532d',
-    bgModal: '#166534',
-    textPrimary: '#f0fdf4',
-    textSecondary: '#86efac',
-    textMuted: '#4ade80',
-    purple: '#22c55e',
-    green: '#a3e635',
-    red: '#f87171',
-    border: '#15803d',
-    tabActive: '#f0fdf4',
-    tabInactive: '#4ade80',
-    greenBg: 'rgba(163, 230, 53, 0.2)',
-    redBg: 'rgba(248, 113, 113, 0.2)',
-    blueBright: '#38bdf8',
-    yellow: '#fde047',
-  }
 };
 
-type CurrencyFormat = 'IDR' | 'USD';
+export const themeOptions: { value: ThemeType; label: string; swatch: string }[] = [
+  { value: 'terang', label: 'Terang', swatch: THEMES.terang.accent },
+  { value: 'gelap', label: 'Gelap', swatch: THEMES.gelap.bgCard },
+];
+
+// Themes saved by earlier versions map onto the new set.
+const LEGACY: Record<string, ThemeType> = { light: 'terang', merah: 'terang', biru: 'terang', hijau: 'terang', ungu: 'terang', ocean: 'terang', forest: 'terang', dark: 'gelap', malam: 'gelap' };
+
+const rupiah = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const plain = new Intl.NumberFormat('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+function readInitialWebTheme(): ThemeType | null {
+  if (Platform.OS !== 'web' || typeof localStorage === 'undefined') return null;
+  try {
+    const stored = localStorage.getItem('app_theme');
+    if (!stored) return null;
+    return stored in THEMES ? (stored as ThemeType) : LEGACY[stored] ?? null;
+  } catch {
+    return null;
+  }
+}
 
 interface ThemeContextType {
   theme: ThemeType;
   colors: ThemeColors;
-  setTheme: (theme: ThemeType) => void;
-  currency: CurrencyFormat;
-  setCurrency: (currency: CurrencyFormat) => void;
+  setTheme: (theme: ThemeType) => Promise<void>;
+  /** "Rp25.000" */
   formatCurrency: (amount: number) => string;
+  /** "25.000", for layouts that set "Rp" separately */
+  formatNumber: (amount: number) => string;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export const ThemeProvider = ({ children }: { children: React.ReactNode }) => {
-  const [theme, setThemeState] = useState<ThemeType>('dark');
-  const [currency, setCurrencyState] = useState<CurrencyFormat>('IDR');
-  const [isLoaded, setIsLoaded] = useState(false);
+  const [theme, setThemeState] = useState<ThemeType>(() => readInitialWebTheme() ?? 'terang');
+  const [isLoaded, setIsLoaded] = useState(() => Platform.OS === 'web');
 
   useEffect(() => {
-    const loadSettings = async () => {
-      try {
-        const storedTheme = await AsyncStorage.getItem('app_theme');
-        if (storedTheme) setThemeState(storedTheme as ThemeType);
-        
-        const storedCurrency = await AsyncStorage.getItem('app_currency');
-        if (storedCurrency) setCurrencyState(storedCurrency as CurrencyFormat);
-      } catch (e) {
-        console.error('Failed to load settings', e);
-      } finally {
-        setIsLoaded(true);
-      }
-    };
-    loadSettings();
+    if (Platform.OS === 'web') return;
+    AsyncStorage.getItem('app_theme').then((stored) => {
+      const value = stored && (stored in THEMES ? stored as ThemeType : LEGACY[stored]);
+      if (value) setThemeState(value);
+    }).catch(() => {}).finally(() => setIsLoaded(true));
   }, []);
 
-  const setTheme = async (newTheme: ThemeType) => {
+  const setTheme = useCallback(async (newTheme: ThemeType) => {
     setThemeState(newTheme);
     await AsyncStorage.setItem('app_theme', newTheme);
-  };
+  }, []);
 
-  const setCurrency = async (newCurrency: CurrencyFormat) => {
-    setCurrencyState(newCurrency);
-    await AsyncStorage.setItem('app_currency', newCurrency);
-  };
+  const value = useMemo<ThemeContextType>(() => ({
+    theme,
+    colors: THEMES[theme],
+    setTheme,
+    formatCurrency: rupiah.format,
+    formatNumber: plain.format,
+  }), [theme, setTheme]);
 
-  const formatCurrency = (amount: number) => {
-    if (currency === 'USD') {
-      return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 0 }).format(amount);
-    }
-    return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(amount);
-  };
-
-  if (!isLoaded) return null; // or a loading spinner
+  if (!isLoaded) return null;
 
   return (
-    <ThemeContext.Provider value={{ theme, colors: THEMES[theme], setTheme, currency, setCurrency, formatCurrency }}>
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   );

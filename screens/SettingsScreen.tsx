@@ -1,200 +1,153 @@
-import React, { useState, useEffect } from 'react';
-import { StyleSheet, View, Text, TouchableOpacity, ScrollView, Alert, TextInput, Modal } from 'react-native';
-import { useAuth } from '../context/AuthContext';
-import { useTheme } from '../context/ThemeContext';
+import { useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ChevronRight, Compass, Wallet } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { supabase } from '../lib/supabase';
-import { ChevronRight, LogOut, User, Palette, Sliders, ArrowLeft, Check } from 'lucide-react-native';
-import { useNavigation } from '@react-navigation/native';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import type { CompositeScreenProps } from '@react-navigation/native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { ActionButton, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles } from '../components/FinanceUI';
+import { useAuth } from '../context/AuthContext';
+import { themeOptions, useTheme } from '../context/ThemeContext';
+import type { ThemeType } from '../context/ThemeContext';
+import { useTour } from '../context/TourContext';
+import { MAX_NAME_LENGTH, cleanName, saveProfile } from '../lib/profile';
+import type { RootStackParamList } from '../navigation/AppNavigator';
+import type { HomeStackParamList, MainTabParamList } from '../navigation/MainTabNavigator';
+import { fonts } from '../constants/type';
 
-export default function SettingsScreen() {
-  const { user, signOut } = useAuth();
-  const { theme, setTheme, currency, setCurrency, colors } = useTheme();
-  const navigation = useNavigation();
-  const [username, setUsername] = useState('');
-  const [showUsernameModal, setShowUsernameModal] = useState(false);
-  const [newUsername, setNewUsername] = useState('');
-  const [showThemeModal, setShowThemeModal] = useState(false);
-  const [showCurrencyModal, setShowCurrencyModal] = useState(false);
+type Props = CompositeScreenProps<NativeStackScreenProps<HomeStackParamList, 'Settings'>, NativeStackScreenProps<RootStackParamList>>;
 
-  useEffect(() => {
-    if (user) {
-      supabase.from('profiles').select('username').eq('id', user.id).single().then(({ data }) => {
-        if (data) {
-          setUsername(data.username);
-          setNewUsername(data.username);
-        }
-      });
+export default function SettingsScreen({ navigation }: Props) {
+  const { user, profile, refreshProfile, signOut } = useAuth();
+  const { theme, setTheme, colors } = useTheme();
+  const { startTour } = useTour();
+  const userId = user?.id;
+  const savedName = profile?.name ?? '';
+  const [draft, setDraft] = useState(savedName);
+  const [profileMessage, setProfileMessage] = useState('');
+  const [pageError, setPageError] = useState('');
+  const [leaving, setLeaving] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const operation = useRef(false);
+
+  async function updateName() {
+    if (!userId || operation.current) return;
+    const name = cleanName(draft);
+    setProfileMessage('');
+    if (!name) return setProfileMessage('Nama tidak boleh kosong.');
+    if (name === savedName) return setDraft(name);
+    operation.current = true;
+    setBusy(true);
+    try {
+      await saveProfile(userId, user?.email ?? null, { name });
+      await refreshProfile();
+      setDraft(name);
+      setProfileMessage('Nama tersimpan.');
+    } catch {
+      setProfileMessage('Nama gagal disimpan. Periksa koneksi lalu coba lagi.');
+    } finally {
+      operation.current = false;
+      setBusy(false);
     }
-  }, [user]);
+  }
 
-  const handleSignOut = () => {
-    Alert.alert('Keluar', 'Yakin ingin keluar dari akun ini?', [
-      { text: 'Batal', style: 'cancel' },
-      { text: 'Keluar', style: 'destructive', onPress: signOut },
-    ]);
-  };
-
-  const handleUpdateUsername = async () => {
-    if (!newUsername.trim() || newUsername.includes(' ')) {
-      Alert.alert('Error', 'Username tidak valid (jangan pakai spasi)');
-      return;
+  async function chooseTheme(value: ThemeType) {
+    if (operation.current || value === theme) return;
+    operation.current = true;
+    setBusy(true);
+    setPageError('');
+    try {
+      await setTheme(value);
+    } catch {
+      setPageError('Pilihan tema gagal disimpan. Coba lagi.');
+    } finally {
+      operation.current = false;
+      setBusy(false);
     }
-    const { data: existing } = await supabase.from('profiles').select('username').eq('username', newUsername.toLowerCase()).single();
-    if (existing && existing.username !== username) {
-      Alert.alert('Error', 'Username sudah dipakai');
-      return;
-    }
+  }
 
-    const { error } = await supabase.from('profiles').update({ username: newUsername.toLowerCase() }).eq('id', user?.id);
-    if (!error) {
-      setUsername(newUsername.toLowerCase());
-      setShowUsernameModal(false);
-      Alert.alert('Berhasil', 'Username diubah');
-    } else {
-      Alert.alert('Error', error.message);
+  async function leave() {
+    if (operation.current) return;
+    operation.current = true;
+    setBusy(true);
+    setPageError('');
+    try {
+      await signOut();
+    } catch {
+      setPageError('Keluar gagal. Coba lagi.');
+    } finally {
+      setLeaving(false);
+      operation.current = false;
+      setBusy(false);
     }
-  };
+  }
 
-  const MenuItem = ({ icon, title, subtitle, onPress }: any) => (
-    <TouchableOpacity style={[styles.menuItem, { borderBottomColor: colors.border }]} onPress={onPress}>
-      <View style={[styles.menuIcon, { backgroundColor: colors.bgCard }]}>{icon}</View>
-      <View style={styles.menuContent}>
-        <Text style={[styles.menuTitle, { color: colors.textPrimary }]}>{title}</Text>
-        {subtitle && <Text style={[styles.menuSubtitle, { color: colors.textSecondary }]}>{subtitle}</Text>}
-      </View>
-      <ChevronRight size={18} color={colors.textMuted} />
-    </TouchableOpacity>
-  );
+  const section = [styles.section, { backgroundColor: colors.bgCard }];
+  const heading = [styles.heading, { color: colors.textPrimary }];
+  const description = [financeStyles.muted, { color: colors.textSecondary }];
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.bgPrimary }]} edges={['top']}>
-      <View style={[styles.header, { borderBottomColor: colors.border }]}>
-        <TouchableOpacity onPress={() => navigation.goBack()}>
-          <ArrowLeft size={24} color={colors.textSecondary} />
-        </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>Pengaturan</Text>
-        <View style={{ width: 24 }} />
-      </View>
-
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>AKUN</Text>
-        <MenuItem
-          icon={<User size={20} color={colors.purple} />}
-          title="Nama Profil (Username)"
-          subtitle={username || user?.email?.split('@')[0]}
-          onPress={() => setShowUsernameModal(true)}
-        />
-        <MenuItem
-          icon={<LogOut size={20} color={colors.red} />}
-          title="Keluar / Sign Out"
-          subtitle={user?.email}
-          onPress={handleSignOut}
-        />
-
-        <Text style={[styles.sectionTitle, { color: colors.textMuted, marginTop: 24 }]}>TAMPILAN & FORMAT</Text>
-        <MenuItem
-          icon={<Palette size={20} color={colors.yellow} />}
-          title="Tema Aplikasi"
-          subtitle={theme.charAt(0).toUpperCase() + theme.slice(1)}
-          onPress={() => setShowThemeModal(true)}
-        />
-        <MenuItem
-          icon={<Sliders size={20} color={colors.blueBright} />}
-          title="Mata Uang"
-          subtitle={currency === 'IDR' ? 'Rupiah (IDR)' : 'US Dollar (USD)'}
-          onPress={() => setShowCurrencyModal(true)}
-        />
+    <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgPrimary }]}>
+      <ScreenHeader title="Akun" onBack={navigation.getState().index > 0 ? () => navigation.goBack() : undefined} />
+      <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled">
+        {!!pageError && <InlineNotice message={pageError} />}
+        <View style={section}>
+          <Text accessibilityRole="header" style={heading}>Profil</Text>
+          <Text style={description}>{user?.email}</Text>
+          <Text style={[financeStyles.label, { color: colors.textPrimary }]}>Nama panggilan</Text>
+          <TextInput accessibilityLabel="Nama panggilan" value={draft} onChangeText={(value) => { setDraft(value); setProfileMessage(''); }} placeholder="Nama Anda" placeholderTextColor={colors.textMuted} style={[financeStyles.input, { backgroundColor: colors.bgInput, borderColor: colors.border, color: colors.textPrimary }]} editable={!busy} autoCapitalize="words" maxLength={MAX_NAME_LENGTH} onSubmitEditing={updateName} />
+          {!!profileMessage && <Text accessibilityLiveRegion="polite" style={description}>{profileMessage}</Text>}
+          <ActionButton label="Simpan nama" onPress={updateName} disabled={busy || cleanName(draft) === savedName} variant="secondary" />
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => navigation.navigate('Accounts')}
+          style={({ pressed }) => [styles.link, { backgroundColor: pressed ? colors.bgInput : colors.bgCard }]}
+        >
+          <View style={[styles.linkIcon, { backgroundColor: colors.accentSoft }]}><Wallet size={20} color={colors.accent} /></View>
+          <View style={styles.linkText}>
+            <Text style={heading}>Dompet</Text>
+            <Text style={description}>Tambah, lihat saldo, atau arsipkan dompet</Text>
+          </View>
+          <ChevronRight size={18} color={colors.textMuted} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            navigation.getParent<BottomTabNavigationProp<MainTabParamList>>()?.navigate('Beranda', { screen: 'HomeMain', params: { tour: Date.now() } });
+            startTour();
+          }}
+          style={({ pressed }) => [styles.link, { backgroundColor: pressed ? colors.bgInput : colors.bgCard }]}
+        >
+          <View style={[styles.linkIcon, { backgroundColor: colors.accentSoft }]}><Compass size={20} color={colors.accent} /></View>
+          <View style={styles.linkText}>
+            <Text style={heading}>Panduan fitur</Text>
+            <Text style={description}>Lihat ulang langkah pengenalan Beranda & fitur UangQ</Text>
+          </View>
+          <ChevronRight size={18} color={colors.textMuted} />
+        </Pressable>
+        <View style={section}>
+          <Text accessibilityRole="header" style={heading}>Tampilan</Text>
+          <View style={financeStyles.choices}>
+            {themeOptions.map((option) => <Choice key={option.value} swatch={option.swatch} label={option.label} selected={theme === option.value} onPress={() => chooseTheme(option.value)} disabled={busy} />)}
+          </View>
+          <Text style={description}>Mata uang · Rupiah (IDR)</Text>
+        </View>
+        <View style={section}>
+          <Text accessibilityRole="header" style={heading}>Keamanan akun</Text>
+          {user?.passwordSignIn && <ActionButton label="Ubah kata sandi" onPress={() => navigation.navigate('UpdatePassword')} variant="secondary" disabled={busy} />}
+          <ActionButton label="Keluar" onPress={() => setLeaving(true)} variant="danger" disabled={busy} />
+        </View>
       </ScrollView>
-
-      {/* Modals */}
-      <Modal visible={showUsernameModal} transparent animationType="fade">
-        <View style={styles.modalBg}>
-          <View style={[styles.modalCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>Ubah Username</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: colors.bgInput, borderColor: colors.border, color: colors.textPrimary }]}
-              value={newUsername}
-              onChangeText={setNewUsername}
-              placeholder="Username baru"
-              placeholderTextColor={colors.textMuted}
-              autoCapitalize="none"
-            />
-            <View style={styles.modalRow}>
-              <TouchableOpacity style={[styles.modalBtn, { backgroundColor: colors.bgInput }]} onPress={() => setShowUsernameModal(false)}>
-                <Text style={{ color: colors.textSecondary, fontWeight: '600' }}>Batal</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.modalBtn, { backgroundColor: colors.purple }]} onPress={handleUpdateUsername}>
-                <Text style={{ color: '#fff', fontWeight: '600' }}>Simpan</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal visible={showThemeModal} transparent animationType="fade">
-        <View style={styles.modalBg}>
-          <View style={[styles.modalCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>Pilih Tema</Text>
-            {['dark', 'light', 'ocean', 'forest'].map((t) => (
-              <TouchableOpacity
-                key={t}
-                style={[styles.themeOption, { borderBottomColor: colors.border }]}
-                onPress={() => { setTheme(t as any); setShowThemeModal(false); }}
-              >
-                <Text style={{ color: colors.textPrimary, textTransform: 'capitalize' }}>{t}</Text>
-                {theme === t && <Check size={20} color={colors.purple} />}
-              </TouchableOpacity>
-            ))}
-            <TouchableOpacity style={{ marginTop: 16, alignItems: 'center' }} onPress={() => setShowThemeModal(false)}>
-              <Text style={{ color: colors.red, fontWeight: '600' }}>Tutup</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal visible={showCurrencyModal} transparent animationType="fade">
-        <View style={styles.modalBg}>
-          <View style={[styles.modalCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>Pilih Mata Uang</Text>
-            {['IDR', 'USD'].map((c) => (
-              <TouchableOpacity
-                key={c}
-                style={[styles.themeOption, { borderBottomColor: colors.border }]}
-                onPress={() => { setCurrency(c as any); setShowCurrencyModal(false); }}
-              >
-                <Text style={{ color: colors.textPrimary }}>{c}</Text>
-                {currency === c && <Check size={20} color={colors.purple} />}
-              </TouchableOpacity>
-            ))}
-            <TouchableOpacity style={{ marginTop: 16, alignItems: 'center' }} onPress={() => setShowCurrencyModal(false)}>
-              <Text style={{ color: colors.red, fontWeight: '600' }}>Tutup</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
+      {leaving && <ConfirmDialog title="Keluar dari UangQ?" message="Masuk kembali dengan email Anda untuk mengakses data keuangan." action="Keluar" busy={busy} onConfirm={leave} onCancel={() => setLeaving(false)} />}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 16, borderBottomWidth: 1 },
-  headerTitle: { fontSize: 18, fontWeight: 'bold' },
-  scroll: { paddingHorizontal: 20, paddingTop: 24 },
-  sectionTitle: { fontSize: 13, fontWeight: '700', letterSpacing: 0.5, marginBottom: 8 },
-  menuItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, borderBottomWidth: 1 },
-  menuIcon: { width: 40, height: 40, borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginRight: 12 },
-  menuContent: { flex: 1 },
-  menuTitle: { fontSize: 15, fontWeight: '600' },
-  menuSubtitle: { fontSize: 12, marginTop: 2 },
-  // Modal
-  modalBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', padding: 20 },
-  modalCard: { width: '100%', maxWidth: 400, borderRadius: 16, padding: 20, borderWidth: 1 },
-  modalTitle: { fontSize: 18, fontWeight: 'bold', marginBottom: 16 },
-  input: { borderWidth: 1, padding: 14, borderRadius: 10, marginBottom: 16, fontSize: 16 },
-  modalRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 12 },
-  modalBtn: { paddingHorizontal: 20, paddingVertical: 10, borderRadius: 8 },
-  themeOption: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 12, borderBottomWidth: 1 },
+  section: { borderRadius: 20, padding: 16, gap: 10 },
+  link: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 20, padding: 16 },
+  linkIcon: { width: 44, height: 44, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  linkText: { flex: 1, gap: 2 },
+  heading: { fontSize: 17, fontFamily: fonts.bold },
 });

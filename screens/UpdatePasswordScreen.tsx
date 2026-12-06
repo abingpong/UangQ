@@ -1,54 +1,57 @@
-import React, { useState } from 'react';
-import { StyleSheet, View, Text, TextInput, TouchableOpacity, ActivityIndicator, Alert } from 'react-native';
-import { supabase } from '../lib/supabase';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Lock, ArrowLeft } from 'lucide-react-native';
+import { useState } from 'react';
 import { useNavigation } from '@react-navigation/native';
-import { COLORS } from '../constants/theme';
+import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 'firebase/auth';
+import { KeyRound, LockKeyhole } from 'lucide-react-native';
+import { requireAuth } from '../lib/firebase';
+import { MIN_PASSWORD_LENGTH, authErrorMessage } from '../lib/authInput';
+import { ActionButton, InlineNotice } from '../components/FinanceUI';
+import { AuthShell, Field, PasswordStrength } from '../components/AuthShell';
 
 export default function UpdatePasswordScreen() {
+  const [current, setCurrent] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [updated, setUpdated] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
   const navigation = useNavigation();
 
-  const handleUpdate = async () => {
-    if (password !== confirmPassword) { Alert.alert('Error', 'Password tidak cocok'); return; }
-    if (password.length < 6) { Alert.alert('Error', 'Password minimal 6 karakter'); return; }
+  async function handleUpdate() {
+    if (loading) return;
+    const user = requireAuth().currentUser;
+    if (!user?.email) return setErrorMessage('Sesi berakhir. Masuk lagi lalu coba ulang.');
+    if (!current) return setErrorMessage('Masukkan kata sandi saat ini.');
+    if (password.length < MIN_PASSWORD_LENGTH) return setErrorMessage(`Kata sandi baru minimal ${MIN_PASSWORD_LENGTH} karakter.`);
+    if (password === current) return setErrorMessage('Kata sandi baru harus berbeda dari yang lama.');
+    setErrorMessage('');
     setLoading(true);
-    const { error } = await supabase.auth.updateUser({ password });
-    if (error) Alert.alert('Error', error.message);
-    else { Alert.alert('Berhasil', 'Password berhasil diubah'); navigation.goBack(); }
-    setLoading(false);
-  };
+    try {
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, current));
+      await updatePassword(user, password);
+      setCurrent('');
+      setPassword('');
+      setUpdated(true);
+    } catch (error) {
+      setErrorMessage(authErrorMessage(error, 'Kata sandi gagal diubah. Periksa koneksi lalu coba lagi.'));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (updated) {
+    return (
+      <AuthShell onBack={() => navigation.goBack()} title="Kata sandi diubah" subtitle="Gunakan kata sandi baru saat masuk berikutnya.">
+        <ActionButton label="Kembali ke Akun" onPress={() => navigation.goBack()} />
+      </AuthShell>
+    );
+  }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <TouchableOpacity style={styles.back} onPress={() => navigation.goBack()}>
-        <ArrowLeft size={24} color={COLORS.textSecondary} />
-      </TouchableOpacity>
-      <View style={styles.content}>
-        <View style={styles.iconWrap}><Lock size={40} color={COLORS.purple} /></View>
-        <Text style={styles.title}>Ubah Password</Text>
-        <Text style={styles.subtitle}>Masukkan password baru Anda</Text>
-        <TextInput style={styles.input} value={password} onChangeText={setPassword} placeholder="Password baru" placeholderTextColor={COLORS.textMuted} secureTextEntry autoCapitalize="none" />
-        <TextInput style={styles.input} value={confirmPassword} onChangeText={setConfirmPassword} placeholder="Konfirmasi password" placeholderTextColor={COLORS.textMuted} secureTextEntry autoCapitalize="none" />
-        <TouchableOpacity style={[styles.button, loading && { opacity: 0.6 }]} onPress={handleUpdate} disabled={loading}>
-          {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Simpan Password</Text>}
-        </TouchableOpacity>
-      </View>
-    </SafeAreaView>
+    <AuthShell onBack={loading ? undefined : () => navigation.goBack()} title="Ubah kata sandi" subtitle="Hindari kata sandi yang juga dipakai di aplikasi lain.">
+      {!!errorMessage && <InlineNotice message={errorMessage} />}
+      <Field label="Kata sandi saat ini" icon={KeyRound} value={current} onChangeText={(value) => { setCurrent(value); setErrorMessage(''); }} secureTextEntry autoCapitalize="none" autoComplete="current-password" editable={!loading} />
+      <Field label="Kata sandi baru" icon={LockKeyhole} value={password} onChangeText={(value) => { setPassword(value); setErrorMessage(''); }} placeholder={`Minimal ${MIN_PASSWORD_LENGTH} karakter`} secureTextEntry autoCapitalize="none" autoComplete="new-password" editable={!loading} returnKeyType="go" onSubmitEditing={handleUpdate} />
+      <PasswordStrength value={password} />
+      <ActionButton label={loading ? 'Menyimpan…' : 'Simpan kata sandi'} onPress={handleUpdate} disabled={loading} />
+    </AuthShell>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.bgPrimary },
-  back: { padding: 20 },
-  content: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 },
-  iconWrap: { width: 80, height: 80, borderRadius: 24, backgroundColor: COLORS.bgCard, justifyContent: 'center', alignItems: 'center', marginBottom: 24 },
-  title: { fontSize: 24, fontWeight: 'bold', color: COLORS.textPrimary, marginBottom: 8 },
-  subtitle: { fontSize: 14, color: COLORS.textSecondary, textAlign: 'center', marginBottom: 32 },
-  input: { backgroundColor: COLORS.bgInput, borderWidth: 1, borderColor: COLORS.border, padding: 14, borderRadius: 12, fontSize: 16, color: COLORS.textPrimary, width: '100%', marginBottom: 16 },
-  button: { backgroundColor: COLORS.purple, padding: 16, borderRadius: 12, alignItems: 'center', width: '100%' },
-  buttonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-});

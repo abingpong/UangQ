@@ -1,0 +1,66 @@
+<!doctype html>
+<!-- Source for the UangQ app icons. Render each #id to PNG at 1:1 with a transparent background
+     (see assets/brand/README.md). Geometry matches components/Logo.tsx on a 100-unit grid. -->
+<html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@700&display=block" rel="stylesheet">
+<style>
+  html,body{margin:0;background:transparent}
+  .art{display:block;margin:0 0 20px}
+</style></head><body>
+<svg id="icon" class="art" width="1024" height="1024" viewBox="0 0 100 100"></svg>
+<svg id="adaptive-bg" class="art" width="1024" height="1024" viewBox="0 0 100 100"></svg>
+<svg id="adaptive-fg" class="art" width="1024" height="1024" viewBox="0 0 100 100"></svg>
+<svg id="mono" class="art" width="1024" height="1024" viewBox="0 0 100 100"></svg>
+<svg id="splash" class="art" width="1024" height="1024" viewBox="0 0 100 100"></svg>
+<svg id="favicon" class="art" width="196" height="196" viewBox="0 0 100 100"></svg>
+<script>
+const RED = '#B4233F', WHITE = '#FFFFFF', SOFT = '#F7D6DD';
+const NS = 'http://www.w3.org/2000/svg';
+function el(parent, name, attrs) { const n = document.createElementNS(NS, name); for (const k in attrs) n.setAttribute(k, attrs[k]); parent.appendChild(n); return n; }
+function rosette(parent, cx, cy, scale, color, opacity) {
+  const g = el(parent, 'g', { transform: `translate(${cx} ${cy}) scale(${scale})`, opacity });
+  for (let ring = 0; ring < 9; ring++) {
+    const radius = 46 - ring * 4.2, depth = 0.18 + ring * 0.015, phase = ring * 0.26; let d = '';
+    for (let i = 0; i <= 720; i++) { const t = i / 720 * Math.PI * 2; const r = radius * (1 - depth + depth * Math.cos(12 * t + phase)); d += (i ? 'L' : 'M') + (r * Math.cos(t)).toFixed(2) + ' ' + (r * Math.sin(t)).toFixed(2); }
+    el(g, 'path', { d: d + 'Z', stroke: color, 'stroke-width': 0.45 / scale * 0.6, fill: 'none' });
+  }
+}
+// The mark on its 100 grid, centred on (cx,cy) at the given scale. Visual centre of the mark is ~(51,51).
+function mark(parent, cx, cy, scale, color, ground, coinInk, legend) {
+  const g = el(parent, 'g', { transform: `translate(${cx - 51 * scale} ${cy - 51 * scale}) scale(${scale})` });
+  el(g, 'circle', { cx: 44, cy: 44, r: 31, stroke: color, 'stroke-width': 14, fill: 'none' });
+  el(g, 'circle', { cx: 44, cy: 44, r: 20.5, stroke: color, 'stroke-width': 1.6, fill: 'none', 'stroke-dasharray': '0.1 3.2', 'stroke-linecap': 'round' });
+  if (ground) el(g, 'circle', { cx: 74, cy: 74, r: 22, fill: ground });
+  else { // transparent ground: cut the gap with a mask
+    const id = 'm' + Math.random().toString(36).slice(2);
+    const m = el(el(parent, 'defs', {}), 'mask', { id });
+    el(m, 'rect', { x: -100, y: -100, width: 300, height: 300, fill: 'white' });
+    el(m, 'circle', { cx: 74, cy: 74, r: 22, fill: 'black' });
+    g.firstChild.setAttribute('mask', `url(#${id})`); g.children[1].setAttribute('mask', `url(#${id})`);
+  }
+  el(g, 'circle', { cx: 74, cy: 74, r: 17, fill: color });
+  el(g, 'circle', { cx: 74, cy: 74, r: 13.2, stroke: coinInk, 'stroke-width': 1.1, fill: 'none', opacity: 0.7 });
+  if (legend) { const t = el(g, 'text', { x: 74, y: 78.6, 'font-size': 12.5, 'font-family': 'Unbounded', 'font-weight': 700, fill: coinInk, 'text-anchor': 'middle' }); t.textContent = 'Rp'; }
+  else el(g, 'circle', { cx: 74, cy: 74, r: 4.2, fill: coinInk });
+}
+document.fonts.ready.then(() => {
+  const icon = document.getElementById('icon');
+  el(icon, 'rect', { width: 100, height: 100, fill: RED });
+  rosette(icon, 84, 16, 0.75, SOFT, 0.35);
+  mark(icon, 50, 50, 0.66, WHITE, RED, RED, true);
+
+  const bg = document.getElementById('adaptive-bg');
+  el(bg, 'rect', { width: 100, height: 100, fill: RED });
+  rosette(bg, 50, 50, 1.05, SOFT, 0.28);
+
+  mark(document.getElementById('adaptive-fg'), 50, 50, 0.46, WHITE, null, RED, true);
+  mark(document.getElementById('mono'), 50, 50, 0.46, WHITE, null, '#000000', false);
+  mark(document.getElementById('splash'), 50, 50, 0.7, RED, null, WHITE, true);
+
+  const fav = document.getElementById('favicon');
+  el(fav, 'rect', { width: 100, height: 100, rx: 22, fill: RED });
+  mark(fav, 50, 50, 0.78, WHITE, RED, RED, false);
+  document.body.dataset.ready = '1';
+});
+</script>
+</body></html>

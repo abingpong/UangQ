@@ -31,7 +31,9 @@ yarn-error.*
 *.pem
 
 # local env files
-.env*.local
+.env
+.env.*
+!.env.example
 
 # typescript
 *.tsbuildinfo
@@ -39,3 +41,19 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Playwright CLI logs
+.playwright-cli/
+output/
+
+# Firebase CLI cache
+.firebase/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Local editor and AI tooling
+.vscode/
+.claude/
+.impeccable/

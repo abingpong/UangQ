@@ -3,15 +3,17 @@
     "name": "UangQ",
     "slug": "UangQ",
     "version": "1.0.0",
+    "scheme": "uangq",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+    "backgroundColor": "#F3F3FA",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": false
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#B4233F",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -19,10 +21,32 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "UangQ",
+      "shortName": "UangQ",
+      "themeColor": "#5B47E0",
+      "backgroundColor": "#5B47E0",
+      "output": "single",
+      "lang": "id"
     },
     "plugins": [
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "UangQ memakai mikrofon untuk merekam transaksi yang Anda ucapkan."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "UangQ memakai kamera untuk memotret struk belanja.",
+          "photosPermission": "UangQ membuka galeri untuk memilih foto struk.",
+          "microphonePermission": false
+        }
+      ],
+      "expo-font",
+      "expo-asset"
     ]
   }
 }
