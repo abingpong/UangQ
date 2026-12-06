@@ -11,6 +11,12 @@ test('accepts only supported, bounded uploads with a real device date', () => {
   assert.equal(typeof readCaptureRequest({ ...base, mimeType: 'application/pdf' }), 'string');
   assert.equal(typeof readCaptureRequest({ ...base, kind: 'voice' }), 'string', 'an image is not a voice note');
   assert.equal(typeof readCaptureRequest({ ...base, kind: 'voice', mimeType: 'audio/webm;codecs=opus' }), 'object');
+  const mp4Voice = readCaptureRequest({ ...base, kind: 'voice', mimeType: 'video/mp4' });
+  assert.equal(typeof mp4Voice, 'object');
+  assert.equal(typeof mp4Voice === 'object' && mp4Voice.mimeType, 'audio/mp4');
+  const webmVoice = readCaptureRequest({ ...base, kind: 'voice', mimeType: 'video/webm;codecs=opus' });
+  assert.equal(typeof webmVoice, 'object');
+  assert.equal(typeof webmVoice === 'object' && webmVoice.mimeType, 'audio/webm');
   assert.equal(typeof readCaptureRequest({ ...base, data: '' }), 'string');
   assert.equal(typeof readCaptureRequest({ ...base, data: 'not base64!' }), 'string');
   assert.equal(typeof readCaptureRequest({ ...base, data: 'A'.repeat(8_000_001) }), 'string');

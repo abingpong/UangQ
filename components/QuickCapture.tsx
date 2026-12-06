@@ -93,6 +93,7 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
       onDraft(draft, kind);
     } catch (error) {
       if (controller.signal.aborted || error instanceof CaptureCancelledError || !mounted.current) return;
+      console.warn('[UangQ QuickCapture]', error);
       setPhase({ name: 'error', kind, message: error instanceof Error ? error.message : 'Gagal membaca. Isi manual saja.' });
       // A voice note that the server cannot read falls back to the on-device phrase reader.
       if (kind === 'voice') setTyping(true);
@@ -142,6 +143,7 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
 
   async function stopRecording(discard = false) {
     cancelled.current = discard;
+    const previousWebUri = Platform.OS === 'web' ? recorder.uri : null;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -160,7 +162,9 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
       return;
     }
     const uri = recorder.uri;
-    if (!uri) return setPhase({ name: 'error', kind: 'voice', message: 'Rekaman kosong. Coba lagi.' });
+    if (!uri || (previousWebUri && uri === previousWebUri)) {
+      return setPhase({ name: 'error', kind: 'voice', message: 'Rekaman kosong. Coba lagi.' });
+    }
     await read('voice', () => voicePayload(uri));
   }
 

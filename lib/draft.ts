@@ -32,7 +32,12 @@ export function readCaptureRequest(body: unknown): CaptureRequest | string {
   const value = body as Record<string, unknown>;
   const kind = value.kind;
   if (kind !== 'receipt' && kind !== 'voice') return 'Jenis input tidak dikenali.';
-  const mimeType = typeof value.mimeType === 'string' ? value.mimeType.split(';')[0].trim().toLowerCase() : '';
+  const rawMime = typeof value.mimeType === 'string' ? value.mimeType.split(';')[0].trim().toLowerCase() : '';
+  const mimeType = kind === 'voice' && rawMime === 'video/webm'
+    ? 'audio/webm'
+    : kind === 'voice' && rawMime === 'video/mp4'
+      ? 'audio/mp4'
+      : rawMime;
   const allowed = kind === 'receipt' ? IMAGE_TYPES : AUDIO_TYPES;
   if (!allowed.includes(mimeType)) return kind === 'receipt' ? 'Format foto tidak didukung.' : 'Format rekaman tidak didukung.';
   const data = typeof value.data === 'string' ? value.data.replace(/^data:[^,]*,/, '') : '';
