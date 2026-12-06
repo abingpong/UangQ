@@ -1,20 +1,22 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { Plus, Search, X } from 'lucide-react-native';
 import { CategoryIcon } from '../components/CategoryIcon';
-import { ActionButton, Choice, InlineNotice, ScreenHeader, financeStyles } from '../components/FinanceUI';
+import { ActionButton, Choice, InlineNotice, ScreenHeader, financeStyles, surfaceWebStyle } from '../components/FinanceUI';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { resolveProvider } from '../constants/theme';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
 import { fetchAllTransactions, fetchTransactions, fetchWallets, getCachedTransactions, getCachedWallets } from '../lib/financeData';
 import type { PageCursor, Transaction, TransactionKind, Wallet } from '../lib/financeData';
 import type { HomeStackParamList } from '../navigation/MainTabNavigator';
 import { fonts, radius } from '../constants/type';
 import { localDateKey } from '../lib/transactionInput';
+import { summarizeDayNet } from '../lib/uxHelpers';
 
 const pageSize = 30;
 const dayFormat = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -39,6 +41,7 @@ interface DisplayRow {
   type: TransactionKind | undefined;
   amount: number;
   headerLabel: string | null;
+  dayNet: number | null;
   first: boolean;
   last: boolean;
 }
@@ -53,13 +56,20 @@ const TransactionRow = memo(function TransactionRow({
   onPress: (id: string) => void;
 }) {
   const { colors, formatNumber } = useTheme();
-  const { item, title, meta, type, amount, headerLabel, first, last } = entry;
+  const { item, title, meta, type, amount, headerLabel, dayNet, first, last } = entry;
   return (
     <View>
       {headerLabel !== null && (
-        <Text accessibilityRole="header" style={[styles.day, { color: colors.textSecondary }, index > 0 && styles.dayGap]}>
-          {headerLabel}
-        </Text>
+        <View style={[styles.dayRow, index > 0 && styles.dayGap]}>
+          <Text accessibilityRole="header" style={[styles.day, { color: colors.textSecondary, fontFamily: colors.fontBold }]}>
+            {headerLabel}
+          </Text>
+          {dayNet !== null && dayNet !== 0 && (
+            <Text style={[styles.dayNet, { color: dayNet > 0 ? colors.green : colors.red, fontFamily: colors.fontBold }]}>
+              {dayNet > 0 ? '+' : '−'}Rp{formatNumber(Math.abs(dayNet))}
+            </Text>
+          )}
+        </View>
       )}
       <Pressable
         style={({ pressed }) => [styles.item, {
@@ -87,6 +97,7 @@ type Props = NativeStackScreenProps<HomeStackParamList, 'TransactionsList'>;
 export default function TransactionsScreen({ navigation }: Props) {
   const { user } = useAuth();
   const { colors } = useTheme();
+  const { t } = useLanguage();
   const userId = user?.id;
   const initialFilter = JSON.stringify([userId, null, '', null]);
   const initialPage = getCachedTransactions(userId, { accountId: null, kind: null }, pageSize);
@@ -173,6 +184,13 @@ export default function TransactionsScreen({ navigation }: Props) {
     return () => controller.abort();
   }, [userId, retry]));
 
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === search) return;
+    const timer = setTimeout(() => setSearch(trimmed), 250);
+    return () => clearTimeout(timer);
+  }, [searchInput, search]);
+
   function applySearch() {
     setSearch(searchInput.trim());
   }
@@ -184,10 +202,18 @@ export default function TransactionsScreen({ navigation }: Props) {
     const todayKey = localDateKey(today);
     const yesterdayKey = localDateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1));
     const keys = currentRows.map(dayKey);
+    const dayTotals = summarizeDayNet(
+      currentRows.map((item, idx) => ({
+        dayKey: keys[idx],
+        type: item.categories?.type,
+        amount: Math.abs(Number(item.amount)),
+      })),
+    );
     return currentRows.map((item, index) => {
       const key = keys[index];
       const first = index === 0 || keys[index - 1] !== key;
       const last = index === currentRows.length - 1 || keys[index + 1] !== key;
+      const summary = key ? dayTotals[key] : undefined;
       return {
         item,
         title: item.notes || item.categories?.name || 'Transaksi lama',
@@ -195,6 +221,7 @@ export default function TransactionsScreen({ navigation }: Props) {
         type: item.categories?.type,
         amount: Math.abs(Number(item.amount)),
         headerLabel: first ? dayLabelWithKeys(key, todayKey, yesterdayKey) : null,
+        dayNet: first && summary ? summary.net : null,
         first,
         last,
       };
@@ -214,12 +241,12 @@ export default function TransactionsScreen({ navigation }: Props) {
   const clear = () => { setAccount(null); setKind(null); setSearchInput(''); setSearch(''); };
   const handleRetry = () => { forceRetryRef.current = true; setRetry((id) => id + 1); };
   return (
-    <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgPrimary }]}>
+    <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
       <ScreenHeader
-        title="Riwayat"
+        title={t('history_title')}
         onBack={navigation.getState().index > 0 ? () => navigation.goBack() : undefined}
         action={(
-          <Pressable accessibilityRole="button" accessibilityLabel="Catat transaksi manual" onPress={() => navigation.push('TransactionForm', { capture: 'manual', at: Date.now() })} style={({ pressed }) => [styles.addButton, { backgroundColor: pressed ? colors.accentSoft : colors.bgCard }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel={t('capture_manual')} onPress={() => navigation.push('TransactionForm', { capture: 'manual', at: Date.now() })} style={({ pressed }) => [styles.addButton, { backgroundColor: pressed ? colors.accentSoft : colors.bgCard, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}>
             <Plus size={20} color={colors.accent} />
           </Pressable>
         )}
@@ -230,17 +257,19 @@ export default function TransactionsScreen({ navigation }: Props) {
         keyExtractor={keyExtractor}
         renderItem={renderRow}
         keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        showsHorizontalScrollIndicator={false}
         initialNumToRender={15}
         maxToRenderPerBatch={12}
         windowSize={7}
         removeClippedSubviews={Platform.OS !== 'web'}
         ListHeaderComponent={(
           <View style={styles.filters}>
-            <View style={[styles.search, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
+            <View style={[styles.search, { backgroundColor: colors.bgCard, borderColor: colors.surfaceBorderWidth > 0 ? colors.surfaceBorder : colors.border, borderWidth: Math.max(1, colors.surfaceBorderWidth), borderStyle: colors.surfaceBorderStyle, borderRadius: colors.controlRadius }, surfaceWebStyle(colors)]}>
               <Search size={18} color={colors.textMuted} />
               <TextInput
-                accessibilityLabel="Cari catatan, kategori, atau dompet"
-                placeholder="Cari catatan atau kategori"
+                accessibilityLabel={t('history_searchPlaceholder')}
+                placeholder={t('history_searchPlaceholder')}
                 placeholderTextColor={colors.textMuted}
                 value={searchInput}
                 onChangeText={setSearchInput}
@@ -248,7 +277,7 @@ export default function TransactionsScreen({ navigation }: Props) {
                 onBlur={applySearch}
                 returnKeyType="search"
                 maxLength={100}
-                style={[styles.searchInput, { color: colors.textPrimary }, Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null]}
+                style={[styles.searchInput, { color: colors.textPrimary, fontFamily: colors.fontMedium }, Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null]}
               />
               {!!searchInput && (
                 <Pressable accessibilityRole="button" accessibilityLabel="Hapus pencarian" onPress={() => { setSearchInput(''); setSearch(''); }} hitSlop={8}>
@@ -256,19 +285,19 @@ export default function TransactionsScreen({ navigation }: Props) {
                 </Pressable>
               )}
             </View>
-            <View style={[styles.segment, { backgroundColor: colors.bgCard }]} accessibilityRole="radiogroup">
-              {([[null, 'Semua'], ['income', 'Pemasukan'], ['expense', 'Pengeluaran']] as const).map(([value, label]) => {
+            <View style={[styles.segment, { backgroundColor: colors.bgCard, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]} accessibilityRole="radiogroup">
+              {([[null, t('common_all')], ['income', t('common_income')], ['expense', t('common_expense')]] as const).map(([value, label]) => {
                 const selected = kind === value;
                 return (
                   <Pressable key={label} accessibilityRole="radio" accessibilityState={{ selected }} onPress={() => setKind(value)} style={[styles.segmentItem, selected && { backgroundColor: colors.accent }]}>
-                    <Text style={[styles.segmentText, { color: selected ? colors.onAccent : colors.textSecondary }]}>{label}</Text>
+                    <Text style={[styles.segmentText, { color: selected ? colors.onAccent : colors.textSecondary, fontFamily: colors.fontBold }]}>{label}</Text>
                   </Pressable>
                 );
               })}
             </View>
             {wallets.length > 1 && (
               <View style={financeStyles.choices}>
-                <Choice label="Semua dompet" selected={!account} onPress={() => setAccount(null)} />
+                <Choice label={t('common_all')} selected={!account} onPress={() => setAccount(null)} />
                 {wallets.map((wallet, index) => {
                   const provider = resolveProvider(wallet.provider_code, wallet.name);
                   return (
@@ -289,10 +318,10 @@ export default function TransactionsScreen({ navigation }: Props) {
           </View>
         )}
         ListEmptyComponent={loading ? <ActivityIndicator accessibilityLabel="Memuat transaksi" color={colors.accent} /> : error ? null : (
-          <View style={[styles.empty, { backgroundColor: colors.bgCard }]}>
-            <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>{filtered ? 'Tidak ada yang cocok' : 'Belum ada transaksi'}</Text>
-            <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>{filtered ? 'Ubah atau bersihkan filter untuk melihat transaksi lain.' : 'Ketuk tombol + di bawah untuk merekam suara atau memotret struk.'}</Text>
-            {filtered ? <ActionButton label="Bersihkan filter" onPress={clear} variant="secondary" /> : <ActionButton label="Ketik manual" onPress={() => navigation.push('TransactionForm', { capture: 'manual', at: Date.now() })} />}
+          <View style={[styles.empty, { backgroundColor: colors.bgCard, borderRadius: colors.cardRadius, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}>
+            <Text style={[styles.emptyTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{t('history_empty')}</Text>
+            <Text style={[financeStyles.muted, { color: colors.textSecondary, fontFamily: colors.fontBody }]}>{filtered ? 'Ubah atau bersihkan filter untuk melihat transaksi lain.' : 'Ketuk tombol + di bawah untuk merekam suara atau memotret struk.'}</Text>
+            {filtered ? <ActionButton label="Bersihkan filter" onPress={clear} variant="secondary" /> : <ActionButton label={t('capture_manual')} onPress={() => navigation.push('TransactionForm', { capture: 'manual', at: Date.now() })} />}
           </View>
         )}
         ListFooterComponent={displayRows.length ? (
@@ -318,7 +347,9 @@ const styles = StyleSheet.create({
   segment: { flexDirection: 'row', borderRadius: radius.chip, padding: 4 },
   segmentItem: { flex: 1, minHeight: 40, borderRadius: radius.chip, alignItems: 'center', justifyContent: 'center' },
   segmentText: { fontFamily: fonts.bold, fontSize: 13.5 },
-  day: { fontFamily: fonts.bold, fontSize: 14, marginBottom: 8, marginLeft: 4 },
+  dayRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, paddingHorizontal: 4, gap: 10 },
+  day: { fontFamily: fonts.bold, fontSize: 14, flex: 1 },
+  dayNet: { fontSize: 13, fontVariant: ['tabular-nums'] },
   dayGap: { marginTop: 18 },
   item: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12, minHeight: 68 },
   itemDetails: { gap: 2, minWidth: 0, flex: 1 },

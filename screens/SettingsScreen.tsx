@@ -1,50 +1,94 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { ChevronRight, Compass, Wallet } from 'lucide-react-native';
+import {
+  ArrowLeftRight, Check, ChevronDown, ChevronRight, ChevronUp, Compass, Globe, HandCoins,
+  KeyRound, Layers, Lock, LogOut, MessageSquarePlus, Palette, PenTool, Pencil, PiggyBank,
+  RotateCcw, Smile, Tags, Target, Wallet,
+} from 'lucide-react-native';
+import type { LucideIcon } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import type { CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { ActionButton, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles } from '../components/FinanceUI';
+import { ActionButton, Card, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles } from '../components/FinanceUI';
+import PinSetupModal from '../components/PinSetupModal';
+import type { PinSetupMode } from '../components/PinSetupModal';
 import { useAuth } from '../context/AuthContext';
-import { themeOptions, useTheme } from '../context/ThemeContext';
-import type { ThemeType } from '../context/ThemeContext';
+import { LANGUAGE_OPTIONS, useLanguage } from '../context/LanguageContext';
+import type { LanguageCode, TranslationKey } from '../context/LanguageContext';
+import { usePinLock } from '../context/PinLockContext';
+import {
+  ACCENT_PRESETS,
+  DEFAULT_ACCENT_HEX,
+  THEME_STYLE_OPTIONS,
+  normalizeHexColor,
+  themeOptions,
+  useTheme,
+} from '../context/ThemeContext';
+import type { ThemeStyle, ThemeType } from '../context/ThemeContext';
+import { useToast } from '../context/ToastContext';
 import { useTour } from '../context/TourContext';
 import { MAX_NAME_LENGTH, cleanName, saveProfile } from '../lib/profile';
+import { readableOnColor, resolveThemeColors } from '../lib/themeStyles';
 import type { RootStackParamList } from '../navigation/AppNavigator';
 import type { HomeStackParamList, MainTabParamList } from '../navigation/MainTabNavigator';
-import { fonts } from '../constants/type';
 
 type Props = CompositeScreenProps<NativeStackScreenProps<HomeStackParamList, 'Settings'>, NativeStackScreenProps<RootStackParamList>>;
 
+const STYLE_META: Record<ThemeStyle, { key: TranslationKey; icon: LucideIcon }> = {
+  default: { key: 'style_default', icon: Layers },
+  handwritten: { key: 'style_handwritten', icon: PenTool },
+  cartoon: { key: 'style_cartoon', icon: Smile },
+};
+
 export default function SettingsScreen({ navigation }: Props) {
   const { user, profile, refreshProfile, signOut } = useAuth();
-  const { theme, setTheme, colors } = useTheme();
+  const { theme, themeStyle, themeAccent, setTheme, setThemeStyle, setThemeAccent, resetThemeAccent, colors } = useTheme();
+  const { language, setLanguage, t } = useLanguage();
+  const { showToast } = useToast();
   const { startTour } = useTour();
+  const { enabled: pinEnabled } = usePinLock();
+  const [pinMode, setPinMode] = useState<PinSetupMode | null>(null);
+  const [pinMessage, setPinMessage] = useState('');
   const userId = user?.id;
   const savedName = profile?.name ?? '';
   const [draft, setDraft] = useState(savedName);
+  const [editingName, setEditingName] = useState(false);
+  const [openAppearance, setOpenAppearance] = useState(false);
+  const [openLanguage, setOpenLanguage] = useState(false);
+  const [openPin, setOpenPin] = useState(false);
+  const [hexDraft, setHexDraft] = useState(themeAccent);
+  const [colorError, setColorError] = useState('');
   const [profileMessage, setProfileMessage] = useState('');
   const [pageError, setPageError] = useState('');
   const [leaving, setLeaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const operation = useRef(false);
 
+  useEffect(() => {
+    setHexDraft(themeAccent);
+  }, [themeAccent]);
+
   async function updateName() {
     if (!userId || operation.current) return;
     const name = cleanName(draft);
     setProfileMessage('');
-    if (!name) return setProfileMessage('Nama tidak boleh kosong.');
-    if (name === savedName) return setDraft(name);
+    if (!name) return setProfileMessage(t('account_nameEmpty'));
+    if (name === savedName) {
+      setDraft(name);
+      setEditingName(false);
+      return;
+    }
     operation.current = true;
     setBusy(true);
     try {
       await saveProfile(userId, user?.email ?? null, { name });
       await refreshProfile();
       setDraft(name);
-      setProfileMessage('Nama tersimpan.');
+      setEditingName(false);
+      showToast(t('account_nameSaved'));
     } catch {
-      setProfileMessage('Nama gagal disimpan. Periksa koneksi lalu coba lagi.');
+      setProfileMessage(t('account_nameError'));
     } finally {
       operation.current = false;
       setBusy(false);
@@ -58,8 +102,83 @@ export default function SettingsScreen({ navigation }: Props) {
     setPageError('');
     try {
       await setTheme(value);
+      showToast(value === 'terang' ? t('account_themeLight') : t('account_themeDark'), 'info');
     } catch {
-      setPageError('Pilihan tema gagal disimpan. Coba lagi.');
+      setPageError(t('account_themeError'));
+    } finally {
+      operation.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function chooseStyle(value: ThemeStyle) {
+    if (operation.current || value === themeStyle) return;
+    operation.current = true;
+    setBusy(true);
+    setPageError('');
+    try {
+      await setThemeStyle(value);
+      showToast(t(STYLE_META[value].key), 'info');
+    } catch {
+      setPageError(t('account_themeError'));
+    } finally {
+      operation.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function chooseAccent(hex: string) {
+    const clean = normalizeHexColor(hex);
+    if (!clean) {
+      setColorError(t('account_invalidHex'));
+      return;
+    }
+    setColorError('');
+    if (operation.current || clean === themeAccent) return;
+    operation.current = true;
+    setBusy(true);
+    setPageError('');
+    try {
+      await setThemeAccent(clean);
+      setHexDraft(clean);
+      showToast(`${t('account_colorLabel')} ${clean}`, 'info');
+    } catch {
+      setPageError(t('account_themeError'));
+    } finally {
+      operation.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function resetColor() {
+    if (operation.current || themeAccent === DEFAULT_ACCENT_HEX) return;
+    operation.current = true;
+    setBusy(true);
+    setColorError('');
+    setPageError('');
+    try {
+      await resetThemeAccent();
+      setHexDraft(DEFAULT_ACCENT_HEX);
+      showToast(`${t('account_colorLabel')} ${DEFAULT_ACCENT_HEX}`, 'info');
+    } catch {
+      setPageError(t('account_themeError'));
+    } finally {
+      operation.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function chooseLanguage(code: LanguageCode) {
+    if (operation.current || code === language) return;
+    operation.current = true;
+    setBusy(true);
+    setPageError('');
+    try {
+      await setLanguage(code);
+      const picked = LANGUAGE_OPTIONS.find((item) => item.code === code);
+      if (picked) showToast(picked.nativeLabel, 'info');
+    } catch {
+      setPageError(t('account_langError'));
     } finally {
       operation.current = false;
       setBusy(false);
@@ -74,7 +193,7 @@ export default function SettingsScreen({ navigation }: Props) {
     try {
       await signOut();
     } catch {
-      setPageError('Keluar gagal. Coba lagi.');
+      setPageError(t('account_signOutError'));
     } finally {
       setLeaving(false);
       operation.current = false;
@@ -82,72 +201,428 @@ export default function SettingsScreen({ navigation }: Props) {
     }
   }
 
-  const section = [styles.section, { backgroundColor: colors.bgCard }];
-  const heading = [styles.heading, { color: colors.textPrimary }];
-  const description = [financeStyles.muted, { color: colors.textSecondary }];
+  const rowTitleStyle = [styles.rowTitle, { color: colors.textPrimary, fontFamily: colors.fontSemibold }];
+  const sublabel = [financeStyles.label, { color: colors.textPrimary, fontFamily: colors.fontSemibold }];
+  const description = [financeStyles.muted, { color: colors.textSecondary, fontFamily: colors.fontBody }];
+  const divider = { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border };
+  const livePreviewHex = normalizeHexColor(hexDraft) ?? themeAccent;
+  const activeLangLabel = LANGUAGE_OPTIONS.find((item) => item.code === language)?.nativeLabel ?? 'Bahasa Indonesia';
+  const appearanceSummary = `${theme === 'terang' ? t('account_themeLight') : t('account_themeDark')} · ${t(STYLE_META[themeStyle].key)}`;
+  const initialLetter = (savedName || user?.email || 'U').slice(0, 1).toUpperCase();
 
   return (
-    <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgPrimary }]}>
-      <ScreenHeader title="Akun" onBack={navigation.getState().index > 0 ? () => navigation.goBack() : undefined} />
-      <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled">
+    <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
+      <ScreenHeader title={t('account_title')} onBack={navigation.getState().index > 0 ? () => navigation.goBack() : undefined} />
+      <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
         {!!pageError && <InlineNotice message={pageError} />}
-        <View style={section}>
-          <Text accessibilityRole="header" style={heading}>Profil</Text>
-          <Text style={description}>{user?.email}</Text>
-          <Text style={[financeStyles.label, { color: colors.textPrimary }]}>Nama panggilan</Text>
-          <TextInput accessibilityLabel="Nama panggilan" value={draft} onChangeText={(value) => { setDraft(value); setProfileMessage(''); }} placeholder="Nama Anda" placeholderTextColor={colors.textMuted} style={[financeStyles.input, { backgroundColor: colors.bgInput, borderColor: colors.border, color: colors.textPrimary }]} editable={!busy} autoCapitalize="words" maxLength={MAX_NAME_LENGTH} onSubmitEditing={updateName} />
-          {!!profileMessage && <Text accessibilityLiveRegion="polite" style={description}>{profileMessage}</Text>}
-          <ActionButton label="Simpan nama" onPress={updateName} disabled={busy || cleanName(draft) === savedName} variant="secondary" />
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => navigation.navigate('Accounts')}
-          style={({ pressed }) => [styles.link, { backgroundColor: pressed ? colors.bgInput : colors.bgCard }]}
-        >
-          <View style={[styles.linkIcon, { backgroundColor: colors.accentSoft }]}><Wallet size={20} color={colors.accent} /></View>
-          <View style={styles.linkText}>
-            <Text style={heading}>Dompet</Text>
-            <Text style={description}>Tambah, lihat saldo, atau arsipkan dompet</Text>
+
+        {/* 1. Compact Profile Card */}
+        <Card style={styles.profileCard}>
+          <View style={styles.profileRow}>
+            <View style={[styles.avatar, { backgroundColor: colors.accentSoft, borderColor: colors.sketchInk ? colors.ink : 'transparent', borderWidth: colors.sketchInk ? 1.5 : 0 }]}>
+              <Text style={[styles.avatarText, { color: colors.sketchInk ? colors.ink : colors.accent, fontFamily: colors.fontDisplay }]}>{initialLetter}</Text>
+            </View>
+            <View style={styles.rowText}>
+              <Text numberOfLines={1} style={[styles.profileName, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{savedName || t('account_nicknamePlaceholder')}</Text>
+              <Text numberOfLines={1} style={description}>{user?.email}</Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('common_edit')}
+              hitSlop={6}
+              onPress={() => { setProfileMessage(''); setEditingName((v) => !v); }}
+              style={({ pressed }) => [styles.editChip, { backgroundColor: pressed || editingName ? colors.accentSoft : colors.bgInput, borderColor: colors.border }]}
+            >
+              <Pencil size={15} color={colors.accent} />
+            </Pressable>
           </View>
-          <ChevronRight size={18} color={colors.textMuted} />
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            navigation.getParent<BottomTabNavigationProp<MainTabParamList>>()?.navigate('Beranda', { screen: 'HomeMain', params: { tour: Date.now() } });
-            startTour();
-          }}
-          style={({ pressed }) => [styles.link, { backgroundColor: pressed ? colors.bgInput : colors.bgCard }]}
-        >
-          <View style={[styles.linkIcon, { backgroundColor: colors.accentSoft }]}><Compass size={20} color={colors.accent} /></View>
-          <View style={styles.linkText}>
-            <Text style={heading}>Panduan fitur</Text>
-            <Text style={description}>Lihat ulang langkah pengenalan Beranda & fitur UangQ</Text>
-          </View>
-          <ChevronRight size={18} color={colors.textMuted} />
-        </Pressable>
-        <View style={section}>
-          <Text accessibilityRole="header" style={heading}>Tampilan</Text>
-          <View style={financeStyles.choices}>
-            {themeOptions.map((option) => <Choice key={option.value} swatch={option.swatch} label={option.label} selected={theme === option.value} onPress={() => chooseTheme(option.value)} disabled={busy} />)}
-          </View>
-          <Text style={description}>Mata uang · Rupiah (IDR)</Text>
-        </View>
-        <View style={section}>
-          <Text accessibilityRole="header" style={heading}>Keamanan akun</Text>
-          {user?.passwordSignIn && <ActionButton label="Ubah kata sandi" onPress={() => navigation.navigate('UpdatePassword')} variant="secondary" disabled={busy} />}
-          <ActionButton label="Keluar" onPress={() => setLeaving(true)} variant="danger" disabled={busy} />
-        </View>
+          {editingName && (
+            <View style={[styles.nameEditor, divider]}>
+              <Text style={sublabel}>{t('account_nickname')}</Text>
+              <TextInput
+                accessibilityLabel={t('account_nickname')}
+                value={draft}
+                onChangeText={(value) => { setDraft(value); setProfileMessage(''); }}
+                placeholder={t('account_nicknamePlaceholder')}
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  financeStyles.input,
+                  {
+                    backgroundColor: colors.bgInput,
+                    borderColor: colors.border,
+                    borderRadius: colors.controlRadius,
+                    color: colors.textPrimary,
+                    fontFamily: colors.fontMedium,
+                  },
+                ]}
+                editable={!busy}
+                autoCapitalize="words"
+                maxLength={MAX_NAME_LENGTH}
+                onSubmitEditing={updateName}
+              />
+              {!!profileMessage && <Text accessibilityLiveRegion="polite" style={[description, { color: colors.red }]}>{profileMessage}</Text>}
+              <View style={styles.inlineActions}>
+                <ActionButton size="sm" label={t('common_cancel')} onPress={() => { setDraft(savedName); setEditingName(false); }} variant="secondary" disabled={busy} />
+                <ActionButton size="sm" label={t('account_saveName')} onPress={updateName} disabled={busy || cleanName(draft) === savedName} />
+              </View>
+            </View>
+          )}
+        </Card>
+
+        {/* 2. Finance Tools Group */}
+        <Text accessibilityRole="header" style={[styles.groupTitle, { color: colors.textSecondary, fontFamily: colors.fontBold }]}>{t('account_toolsTitle')}</Text>
+        <Card padded={false}>
+          <MenuRow icon={Wallet} title={t('account_walletsTitle')} subtitle={t('account_walletsDesc')} onPress={() => navigation.navigate('Accounts')} />
+          <MenuRow icon={ArrowLeftRight} title={t('account_transferTitle')} subtitle={t('account_transferDesc')} onPress={() => navigation.navigate('Transfer')} topBorder />
+          <MenuRow icon={Target} title={t('account_budgetsTitle')} subtitle={t('account_budgetsDesc')} onPress={() => navigation.navigate('Budgets')} topBorder />
+          <MenuRow icon={PiggyBank} title={t('account_goalsTitle')} subtitle={t('account_goalsDesc')} onPress={() => navigation.navigate('Goals')} topBorder />
+          <MenuRow icon={HandCoins} title={t('account_debtsTitle')} subtitle={t('account_debtsDesc')} onPress={() => navigation.navigate('Debts')} topBorder />
+          <MenuRow icon={Tags} title={t('account_categoriesTitle')} subtitle={t('account_categoriesDesc')} onPress={() => navigation.navigate('Categories')} topBorder />
+        </Card>
+
+        {/* 3. Preferences Group (Appearance, Language, PIN) */}
+        <Text accessibilityRole="header" style={[styles.groupTitle, { color: colors.textSecondary, fontFamily: colors.fontBold }]}>{t('account_appearance')}</Text>
+        <Card padded={false}>
+          {/* Appearance */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: openAppearance }}
+            onPress={() => setOpenAppearance((v) => !v)}
+            style={({ pressed }) => [styles.menuRow, pressed && { backgroundColor: colors.bgInput }]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}><Palette size={17} color={colors.accent} /></View>
+            <View style={styles.rowText}>
+              <Text style={rowTitleStyle}>{t('account_appearance')}</Text>
+              <View style={styles.summaryRow}>
+                <View style={[styles.summaryDot, { backgroundColor: themeAccent }]} />
+                <Text numberOfLines={1} style={description}>{appearanceSummary}</Text>
+              </View>
+            </View>
+            {openAppearance ? <ChevronUp size={17} color={colors.textMuted} /> : <ChevronDown size={17} color={colors.textMuted} />}
+          </Pressable>
+          {openAppearance && (
+            <View style={[styles.accordionPanel, divider]}>
+              <Text style={sublabel}>{t('account_modeLabel')}</Text>
+              <View style={financeStyles.choices}>
+                {themeOptions.map((option) => (
+                  <Choice
+                    key={option.value}
+                    swatch={option.swatch}
+                    label={option.value === 'terang' ? t('account_themeLight') : t('account_themeDark')}
+                    selected={theme === option.value}
+                    onPress={() => chooseTheme(option.value)}
+                    disabled={busy}
+                  />
+                ))}
+              </View>
+
+              <Text style={[sublabel, { marginTop: 2 }]}>{t('account_styleLabel')}</Text>
+              <View style={styles.styleGrid}>
+                {THEME_STYLE_OPTIONS.map((option) => {
+                  const selected = themeStyle === option.value;
+                  const preview = resolveThemeColors(theme, option.value, themeAccent);
+                  const meta = STYLE_META[option.value];
+                  const Icon = meta.icon;
+                  return (
+                    <Pressable
+                      key={option.value}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      onPress={() => chooseStyle(option.value)}
+                      disabled={busy}
+                      style={({ pressed }) => [
+                        styles.styleTile,
+                        {
+                          backgroundColor: selected ? colors.accentSoft : colors.bgInput,
+                          borderColor: selected ? colors.accent : preview.surfaceBorderWidth > 0 ? preview.surfaceBorder : colors.border,
+                          borderWidth: selected ? 2 : preview.surfaceBorderWidth >= 2 ? 2 : 1,
+                          borderStyle: preview.surfaceBorderStyle,
+                          borderRadius: preview.controlRadius,
+                          transform: [{ scale: pressed ? 0.97 : 1 }],
+                        },
+                      ]}
+                    >
+                      <View style={[styles.stylePreview, { backgroundColor: preview.bgPrimary, borderRadius: Math.max(6, preview.controlRadius - 4), borderColor: preview.surfaceBorder, borderWidth: preview.surfaceBorderWidth > 0 ? 1 : 0 }]}>
+                        <View style={[styles.styleMiniCard, { backgroundColor: preview.bgCardSolid, borderColor: preview.surfaceBorder, borderWidth: preview.surfaceBorderWidth >= 1.5 ? 1.5 : 0 }]}>
+                          <Icon size={14} color={preview.sketchInk ? preview.ink : preview.accent} />
+                        </View>
+                        <View style={[styles.styleDot, { backgroundColor: preview.sketchInk ? (preview.noteHighlight ?? '#FCE96A') : preview.gradient[1] }]} />
+                        {selected && (
+                          <View style={[styles.styleCheck, { backgroundColor: colors.accent }]}>
+                            <Check size={10} color={colors.onAccent} strokeWidth={3} />
+                          </View>
+                        )}
+                      </View>
+                      <Text numberOfLines={1} style={[styles.styleLabel, { color: colors.textPrimary, fontFamily: preview.fontSemibold }]}>
+                        {t(meta.key)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={styles.colorHeader}>
+                <Palette size={15} color={colors.accent} />
+                <Text style={sublabel}>{t('account_colorLabel')}</Text>
+                {themeAccent !== DEFAULT_ACCENT_HEX && (
+                  <Pressable accessibilityRole="button" onPress={resetColor} disabled={busy} hitSlop={8} style={styles.resetBtn}>
+                    <RotateCcw size={12} color={colors.accent} />
+                    <Text style={[styles.resetText, { color: colors.accent, fontFamily: colors.fontSemibold }]}>
+                      {t('account_resetColor')}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+
+              <View style={styles.presetRow}>
+                {ACCENT_PRESETS.map((preset) => {
+                  const active = themeAccent === preset.hex;
+                  return (
+                    <Pressable
+                      key={preset.hex}
+                      accessibilityRole="button"
+                      accessibilityLabel={preset.name}
+                      accessibilityState={{ selected: active }}
+                      onPress={() => chooseAccent(preset.hex)}
+                      disabled={busy}
+                      style={({ pressed }) => [
+                        styles.presetCircle,
+                        {
+                          backgroundColor: preset.hex,
+                          borderColor: active ? colors.textPrimary : colors.border,
+                          borderWidth: active ? 2.5 : 1,
+                          transform: [{ scale: pressed ? 0.92 : 1 }],
+                        },
+                      ]}
+                    >
+                      {active && <Check size={14} color={readableOnColor(preset.hex)} strokeWidth={3} />}
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={sublabel}>{t('account_customHexLabel')}</Text>
+              <View style={styles.hexRow}>
+                <View style={[styles.hexSwatch, { backgroundColor: livePreviewHex, borderColor: colors.border }]} />
+                <TextInput
+                  accessibilityLabel={t('account_customHexLabel')}
+                  value={hexDraft}
+                  onChangeText={(value) => { setHexDraft(value); setColorError(''); }}
+                  placeholder="#5B47E0"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="characters"
+                  autoCorrect={false}
+                  maxLength={7}
+                  editable={!busy}
+                  onSubmitEditing={() => chooseAccent(hexDraft)}
+                  style={[
+                    financeStyles.input,
+                    styles.hexInput,
+                    {
+                      backgroundColor: colors.bgInput,
+                      borderColor: colors.border,
+                      borderRadius: colors.controlRadius,
+                      color: colors.textPrimary,
+                      fontFamily: colors.fontBold,
+                    },
+                  ]}
+                />
+                <ActionButton size="sm" label={t('account_applyColor')} variant="secondary" onPress={() => chooseAccent(hexDraft)} disabled={busy} />
+              </View>
+              {!!colorError && <Text accessibilityRole="alert" style={[financeStyles.muted, { color: colors.red, fontFamily: colors.fontBody }]}>{colorError}</Text>}
+              <Text style={description}>{t('account_currencyNote')}</Text>
+            </View>
+          )}
+
+          {/* Language */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: openLanguage }}
+            onPress={() => setOpenLanguage((v) => !v)}
+            style={({ pressed }) => [styles.menuRow, divider, pressed && { backgroundColor: colors.bgInput }]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}><Globe size={17} color={colors.accent} /></View>
+            <View style={styles.rowText}>
+              <Text style={rowTitleStyle}>{t('account_language')}</Text>
+              <Text numberOfLines={1} style={description}>{activeLangLabel}</Text>
+            </View>
+            {openLanguage ? <ChevronUp size={17} color={colors.textMuted} /> : <ChevronDown size={17} color={colors.textMuted} />}
+          </Pressable>
+          {openLanguage && (
+            <View style={[styles.accordionPanel, divider]}>
+              <Text style={description}>{t('account_languageDesc')}</Text>
+              <View style={financeStyles.choices}>
+                {LANGUAGE_OPTIONS.map((item) => (
+                  <Choice
+                    key={item.code}
+                    label={item.nativeLabel}
+                    selected={language === item.code}
+                    onPress={() => chooseLanguage(item.code)}
+                    disabled={busy}
+                  />
+                ))}
+              </View>
+            </View>
+          )}
+
+          {/* PIN Lock */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: openPin }}
+            onPress={() => setOpenPin((v) => !v)}
+            style={({ pressed }) => [styles.menuRow, divider, pressed && { backgroundColor: colors.bgInput }]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}><Lock size={17} color={colors.accent} /></View>
+            <View style={styles.rowText}>
+              <Text style={rowTitleStyle}>{t('account_pinTitle')}</Text>
+            </View>
+            <View style={[styles.pinBadge, { backgroundColor: pinEnabled ? colors.greenBg : colors.bgInput }]}>
+              <Text style={[styles.pinBadgeText, { color: pinEnabled ? colors.green : colors.textMuted, fontFamily: colors.fontBold }]}>
+                {pinEnabled ? 'Aktif' : 'Nonaktif'}
+              </Text>
+            </View>
+            {openPin ? <ChevronUp size={17} color={colors.textMuted} /> : <ChevronDown size={17} color={colors.textMuted} />}
+          </Pressable>
+          {openPin && (
+            <View style={[styles.accordionPanel, divider]}>
+              <Text style={description}>
+                {pinEnabled ? t('account_pinActiveDesc') : t('account_pinInactiveDesc')}
+              </Text>
+              {!!pinMessage && <Text accessibilityLiveRegion="polite" style={[description, { color: colors.green }]}>{pinMessage}</Text>}
+              <View style={styles.inlineActions}>
+                {pinEnabled ? (
+                  <>
+                    <ActionButton size="sm" label={t('account_pinChange')} onPress={() => { setPinMessage(''); setPinMode('change'); }} variant="secondary" disabled={busy} />
+                    <ActionButton size="sm" label={t('account_pinDisable')} onPress={() => { setPinMessage(''); setPinMode('disable'); }} variant="danger" disabled={busy} />
+                  </>
+                ) : (
+                  <ActionButton size="sm" label={t('account_pinEnable')} onPress={() => { setPinMessage(''); setPinMode('setup'); }} disabled={busy} />
+                )}
+              </View>
+            </View>
+          )}
+        </Card>
+
+        {/* 4. Support & Account Actions Group */}
+        <Text accessibilityRole="header" style={[styles.groupTitle, { color: colors.textSecondary, fontFamily: colors.fontBold }]}>{t('account_security')}</Text>
+        <Card padded={false}>
+          <MenuRow icon={MessageSquarePlus} title={t('account_feedbackTitle')} subtitle={t('account_feedbackDesc')} onPress={() => navigation.navigate('Feedback')} />
+          <MenuRow
+            icon={Compass}
+            title={t('account_tourTitle')}
+            subtitle={t('account_tourDesc')}
+            topBorder
+            onPress={() => {
+              navigation.getParent<BottomTabNavigationProp<MainTabParamList>>()?.navigate('Beranda', { screen: 'HomeMain', params: { tour: Date.now() } });
+              startTour();
+            }}
+          />
+          {user?.passwordSignIn && (
+            <MenuRow
+              icon={KeyRound}
+              title={t('account_changePassword')}
+              topBorder
+              onPress={() => navigation.navigate('UpdatePassword')}
+            />
+          )}
+          <MenuRow
+            icon={LogOut}
+            title={t('account_signOut')}
+            destructive
+            topBorder
+            disabled={busy}
+            onPress={() => setLeaving(true)}
+          />
+        </Card>
       </ScrollView>
-      {leaving && <ConfirmDialog title="Keluar dari UangQ?" message="Masuk kembali dengan email Anda untuk mengakses data keuangan." action="Keluar" busy={busy} onConfirm={leave} onCancel={() => setLeaving(false)} />}
+      {leaving && (
+        <ConfirmDialog
+          title={t('account_signOutTitle')}
+          message={t('account_signOutMsg')}
+          action={t('account_signOut')}
+          busy={busy}
+          onConfirm={leave}
+          onCancel={() => setLeaving(false)}
+        />
+      )}
+      {pinMode && <PinSetupModal mode={pinMode} onClose={() => setPinMode(null)} onDone={(message) => { setPinMode(null); setPinMessage(message); showToast(message); }} />}
     </SafeAreaView>
   );
 }
 
+function MenuRow({
+  icon: Icon,
+  title,
+  subtitle,
+  onPress,
+  topBorder = false,
+  destructive = false,
+  disabled = false,
+}: {
+  icon: LucideIcon;
+  title: string;
+  subtitle?: string;
+  onPress: () => void;
+  topBorder?: boolean;
+  destructive?: boolean;
+  disabled?: boolean;
+}) {
+  const { colors } = useTheme();
+  const iconColor = destructive ? colors.red : colors.accent;
+  const iconBg = destructive ? colors.redBg : colors.accentSoft;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.menuRow,
+        topBorder && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+        pressed && { backgroundColor: colors.bgInput },
+      ]}
+    >
+      <View style={[styles.rowIcon, { backgroundColor: iconBg }]}><Icon size={17} color={iconColor} /></View>
+      <View style={styles.rowText}>
+        <Text numberOfLines={1} style={[styles.rowTitle, { color: destructive ? colors.red : colors.textPrimary, fontFamily: colors.fontSemibold }]}>{title}</Text>
+        {!!subtitle && <Text numberOfLines={1} style={[financeStyles.muted, { color: colors.textSecondary, fontFamily: colors.fontBody }]}>{subtitle}</Text>}
+      </View>
+      {!destructive && <ChevronRight size={17} color={colors.textMuted} />}
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
-  section: { borderRadius: 20, padding: 16, gap: 10 },
-  link: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 20, padding: 16 },
-  linkIcon: { width: 44, height: 44, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
-  linkText: { flex: 1, gap: 2 },
-  heading: { fontSize: 17, fontFamily: fonts.bold },
+  profileCard: { gap: 10 },
+  profileRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatar: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontSize: 16 },
+  profileName: { fontSize: 15.5 },
+  editChip: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  nameEditor: { gap: 8, paddingTop: 10 },
+  inlineActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' },
+  groupTitle: { fontSize: 12.5, paddingHorizontal: 4, marginTop: 2 },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 13, paddingVertical: 10, minHeight: 50 },
+  rowIcon: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  rowText: { flex: 1, minWidth: 0, gap: 1 },
+  rowTitle: { fontSize: 14.5 },
+  accordionPanel: { padding: 13, gap: 9 },
+  summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  summaryDot: { width: 9, height: 9, borderRadius: 4.5 },
+  pinBadge: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 },
+  pinBadgeText: { fontSize: 11.5 },
+  styleGrid: { flexDirection: 'row', gap: 7 },
+  styleTile: { flex: 1, padding: 7, gap: 6 },
+  stylePreview: { height: 34, paddingHorizontal: 6, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  styleMiniCard: { width: 22, height: 22, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+  styleDot: { width: 9, height: 9, borderRadius: 4.5 },
+  styleCheck: { marginLeft: 'auto', width: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  styleLabel: { fontSize: 12, textAlign: 'center' },
+  colorHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
+  resetBtn: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 26 },
+  resetText: { fontSize: 12 },
+  presetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
+  presetCircle: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  hexRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  hexSwatch: { width: 36, height: 36, borderRadius: 10, borderWidth: 1.5 },
+  hexInput: { flex: 1, minWidth: 0, letterSpacing: 0.6 },
 });

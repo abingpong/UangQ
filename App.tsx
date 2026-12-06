@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useFonts } from 'expo-font';
@@ -6,18 +7,32 @@ import { PlusJakartaSans_500Medium } from '@expo-google-fonts/plus-jakarta-sans/
 import { PlusJakartaSans_600SemiBold } from '@expo-google-fonts/plus-jakarta-sans/600SemiBold';
 import { PlusJakartaSans_700Bold } from '@expo-google-fonts/plus-jakarta-sans/700Bold';
 import { PlusJakartaSans_800ExtraBold } from '@expo-google-fonts/plus-jakarta-sans/800ExtraBold';
+import { PatrickHand_400Regular } from '@expo-google-fonts/patrick-hand/400Regular';
 import { AuthProvider } from './context/AuthContext';
+import { LanguageProvider } from './context/LanguageContext';
+import { PinLockProvider } from './context/PinLockContext';
+import { ToastProvider } from './context/ToastContext';
+import PinLockOverlay from './components/PinLockOverlay';
+import { ThemeBackdrop } from './components/ThemeBackdrop';
+import ToastBanner from './components/ToastBanner';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import AppNavigator from './navigation/AppNavigator';
 import { View, StyleSheet, Platform } from 'react-native';
 
 export default function App() {
   const [fontsLoaded, fontError] = useFonts({
-    PlusJakartaSans_400Regular, PlusJakartaSans_500Medium, PlusJakartaSans_600SemiBold, PlusJakartaSans_700Bold, PlusJakartaSans_800ExtraBold,
+    PlusJakartaSans_400Regular,
+    PlusJakartaSans_500Medium,
+    PlusJakartaSans_600SemiBold,
+    PlusJakartaSans_700Bold,
+    PlusJakartaSans_800ExtraBold,
+    PatrickHand_400Regular,
   });
   return (
     <ThemeProvider>
-      <AppFrame fontsReady={fontsLoaded || !!fontError} />
+      <LanguageProvider>
+        <AppFrame fontsReady={fontsLoaded || !!fontError} />
+      </LanguageProvider>
     </ThemeProvider>
   );
 }
@@ -29,23 +44,48 @@ if (Platform.OS === 'web' && typeof document !== 'undefined' && !document.getEle
   style.id = 'uangq-web-chrome';
   style.textContent = [
     'input::-ms-reveal, input::-ms-clear { display: none; }',
-    '::selection { background: rgba(91, 71, 224, 0.28); }',
-    'input, textarea { caret-color: #5B47E0; }',
-    '* { -webkit-tap-highlight-color: transparent; }',
+    '* { -webkit-tap-highlight-color: transparent; scrollbar-width: none; -ms-overflow-style: none; }',
+    '*::-webkit-scrollbar { display: none; width: 0; height: 0; }',
   ].join(' ');
   document.head.appendChild(style);
 }
 
 function AppFrame({ fontsReady }: { fontsReady: boolean }) {
-  const { colors } = useTheme();
+  const { colors, themeStyle } = useTheme();
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    let tag = document.getElementById('uangq-dynamic-theme') as HTMLStyleElement | null;
+    if (!tag) {
+      tag = document.createElement('style');
+      tag.id = 'uangq-dynamic-theme';
+      document.head.appendChild(tag);
+    }
+    const fontRule = themeStyle === 'handwritten'
+      ? "body, button, input, textarea { font-family: 'PatrickHand_400Regular', cursive, sans-serif; }"
+      : '';
+    tag.textContent = [
+      `::selection { background: ${colors.accent}44; }`,
+      `input, textarea { caret-color: ${colors.accent}; }`,
+      fontRule,
+    ].filter(Boolean).join(' ');
+  }, [colors.accent, themeStyle]);
+
   return (
     <View style={[styles.webWrapper, { backgroundColor: colors.bgPrimary }]}>
       <View style={[styles.appContainer, { backgroundColor: colors.bgPrimary }]}>
+        <ThemeBackdrop />
         <SafeAreaProvider>
-          <AuthProvider>
-            <AppNavigator fontsReady={fontsReady} />
-            <StatusBar style={colors.dark ? 'light' : 'dark'} />
-          </AuthProvider>
+          <ToastProvider>
+            <AuthProvider>
+              <PinLockProvider>
+                <AppNavigator fontsReady={fontsReady} />
+                <PinLockOverlay />
+                <ToastBanner />
+                <StatusBar style={colors.statusBarStyle} />
+              </PinLockProvider>
+            </AuthProvider>
+          </ToastProvider>
         </SafeAreaProvider>
       </View>
     </View>

@@ -18,6 +18,13 @@ import AccountsScreen from '../screens/AccountsScreen';
 import TransactionsScreen from '../screens/TransactionsScreen';
 import TransactionFormScreen from '../screens/TransactionFormScreen';
 import SettingsScreen from '../screens/SettingsScreen';
+import TransferScreen from '../screens/TransferScreen';
+import BudgetsScreen from '../screens/BudgetsScreen';
+import GoalsScreen from '../screens/GoalsScreen';
+import DebtsScreen from '../screens/DebtsScreen';
+import CategoriesScreen from '../screens/CategoriesScreen';
+import FeedbackScreen from '../screens/FeedbackScreen';
+import { CategoriesProvider } from '../context/CategoriesContext';
 
 export type HomeStackParamList = {
   HomeMain: { tour?: number } | undefined;
@@ -26,6 +33,12 @@ export type HomeStackParamList = {
   /** `at` makes each capture tap a fresh request even when the form is already open. */
   TransactionForm: { transactionId?: string; capture?: CaptureChoice; receipt?: ReceiptImage; at?: number } | undefined;
   Settings: undefined;
+  Transfer: undefined;
+  Budgets: undefined;
+  Goals: undefined;
+  Debts: undefined;
+  Categories: undefined;
+  Feedback: undefined;
 };
 
 export type MainTabParamList = {
@@ -41,14 +54,29 @@ const HomeStack = createNativeStackNavigator<HomeStackParamList>();
 const HistoryStack = createNativeStackNavigator<HomeStackParamList>();
 const AccountStack = createNativeStackNavigator<HomeStackParamList>();
 
+/** Screens every tab can open on top of itself (reached from Beranda shortcuts, Dompet and Akun). */
+function toolScreens(Stack: typeof HomeStack) {
+  return (
+    <>
+      <Stack.Screen name="Transfer" component={TransferScreen} />
+      <Stack.Screen name="Budgets" component={BudgetsScreen} />
+      <Stack.Screen name="Goals" component={GoalsScreen} />
+      <Stack.Screen name="Debts" component={DebtsScreen} />
+      <Stack.Screen name="Categories" component={CategoriesScreen} />
+      <Stack.Screen name="Feedback" component={FeedbackScreen} />
+    </>
+  );
+}
+
 function HomeStackScreen() {
   const { colors } = useTheme();
   return (
-    <HomeStack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bgPrimary } }}>
+    <HomeStack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bgScreen } }}>
       <HomeStack.Screen name="HomeMain" component={HomeScreen} />
       <HomeStack.Screen name="Accounts" component={AccountsScreen} />
       <HomeStack.Screen name="TransactionsList" component={TransactionsScreen} />
       <HomeStack.Screen name="TransactionForm" component={TransactionFormScreen} options={{ animation: 'slide_from_bottom' }} />
+      {toolScreens(HomeStack)}
     </HomeStack.Navigator>
   );
 }
@@ -56,10 +84,11 @@ function HomeStackScreen() {
 function HistoryStackScreen() {
   const { colors } = useTheme();
   return (
-    <HistoryStack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bgPrimary } }}>
+    <HistoryStack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bgScreen } }}>
       <HistoryStack.Screen name="TransactionsList" component={TransactionsScreen} />
       <HistoryStack.Screen name="TransactionForm" component={TransactionFormScreen} options={{ animation: 'slide_from_bottom' }} />
       <HistoryStack.Screen name="Accounts" component={AccountsScreen} />
+      {toolScreens(HistoryStack)}
     </HistoryStack.Navigator>
   );
 }
@@ -67,9 +96,10 @@ function HistoryStackScreen() {
 function AccountStackScreen() {
   const { colors } = useTheme();
   return (
-    <AccountStack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bgPrimary } }}>
+    <AccountStack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bgScreen } }}>
       <AccountStack.Screen name="Settings" component={SettingsScreen} />
       <AccountStack.Screen name="Accounts" component={AccountsScreen} />
+      {toolScreens(AccountStack)}
     </AccountStack.Navigator>
   );
 }
@@ -111,8 +141,8 @@ function MainTabContent() {
       animation: 'timing' as const,
       config: { duration: 240, easing: Easing.out(Easing.cubic) },
     },
-    sceneStyle: { backgroundColor: colors.bgPrimary },
-  }), [colors.bgPrimary]);
+    sceneStyle: { backgroundColor: colors.bgScreen },
+  }), [colors.bgScreen]);
 
   const renderTabBar = useCallback((props: BottomTabBarProps) => {
     tabs.current = props.navigation as unknown as BottomTabNavigationProp<MainTabParamList>;
@@ -137,7 +167,9 @@ function MainTabContent() {
 export default function MainTabNavigator() {
   return (
     <TourProvider>
-      <MainTabContent />
+      <CategoriesProvider>
+        <MainTabContent />
+      </CategoriesProvider>
     </TourProvider>
   );
 }

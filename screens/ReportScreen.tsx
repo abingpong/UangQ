@@ -5,13 +5,16 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ChevronLeft, ChevronRight, Download, RefreshCw } from 'lucide-react-native';
+import DatePickerField from '../components/DatePickerField';
+import { Card, surfaceWebStyle } from '../components/FinanceUI';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
+import type { TranslationKey } from '../context/LanguageContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
 import {
   getCustomReportRange,
@@ -25,16 +28,18 @@ import {
 import { exportReportCsv, fetchReport, fetchReportAccounts } from '../lib/reportData';
 import { fonts } from '../constants/type';
 import { GradientCard, Nominal } from '../components/Money';
+import { useCustomCategoryVersion } from '../lib/customCategoryRegistry';
+import { ChartBloom, Entrance, ScrambleText } from '../components/RevealMotion';
 import { PieChart } from '../components/PieChart';
 import { CategoryIcon, categoryLook } from '../components/CategoryIcon';
 import { WalletBadge } from '../components/WalletNote';
 import type { ReportTransaction } from '../lib/report';
 
-const periods: { value: ReportPeriod; label: string }[] = [
-  { value: 'daily', label: 'Harian' },
-  { value: 'weekly', label: 'Mingguan' },
-  { value: 'monthly', label: 'Bulanan' },
-  { value: 'custom', label: 'Kustom' },
+const periods: { value: ReportPeriod; key: TranslationKey }[] = [
+  { value: 'daily', key: 'report_daily' },
+  { value: 'weekly', key: 'report_weekly' },
+  { value: 'monthly', key: 'report_monthly' },
+  { value: 'custom', key: 'report_custom' },
 ];
 
 type Result<T> = {
@@ -88,6 +93,7 @@ function useReportResource<T>(
 export default function ReportScreen() {
   const { user } = useAuth();
   const { colors, formatCurrency, formatNumber } = useTheme();
+  const { t } = useLanguage();
   const [selection, setSelection] = useState<{ period: ReportPeriod; range: ReportRange }>(() => ({
     period: 'monthly',
     range: getReportRange('monthly', new Date()),
@@ -98,6 +104,7 @@ export default function ReportScreen() {
   const [revision, setRevision] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [failedExport, setFailedExport] = useState<{ key: string; message: string }>();
+  const [scrubbingPie, setScrubbingPie] = useState(false);
   const exportInProgress = useRef(false);
 
   const owner = user?.id;
@@ -180,12 +187,12 @@ export default function ReportScreen() {
   const oldSelection = snapshot && `${reportRangeLabel(snapshot.period, snapshot.range)} · ${oldWallet}`;
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.bgPrimary }]} edges={['top']}>
-      <ScrollView keyboardShouldPersistTaps="handled">
+    <SafeAreaView style={[styles.container, { backgroundColor: colors.bgScreen }]} edges={['top']}>
+      <ScrollView scrollEnabled={!scrubbingPie} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
         <View style={styles.content}>
           <View style={styles.heading}>
-            <Text accessibilityRole="header" style={[styles.pageTitle, { color: colors.textPrimary }]}>
-              Laporan
+            <Text accessibilityRole="header" style={[styles.pageTitle, { color: colors.textPrimary, fontFamily: colors.fontDisplay }]}>
+              {t('report_title')}
             </Text>
             {owner && (
               <Pressable
@@ -193,7 +200,7 @@ export default function ReportScreen() {
                 accessibilityLabel="Perbarui laporan"
                 disabled={report.pending || accounts.pending}
                 onPress={retry}
-                style={[styles.iconButton, { backgroundColor: colors.bgCard }]}
+                style={[styles.iconButton, { backgroundColor: colors.bgCard, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}
               >
                 <RefreshCw size={18} color={report.pending || accounts.pending ? colors.textMuted : colors.textPrimary} />
               </Pressable>
@@ -202,14 +209,14 @@ export default function ReportScreen() {
 
           <View style={styles.chips}>
             {periods.map(item => (
-              <FilterChip key={item.value} label={item.label} selected={period === item.value} onPress={() => selectPeriod(item.value)} />
+              <FilterChip key={item.value} label={t(item.key)} selected={period === item.value} onPress={() => selectPeriod(item.value)} />
             ))}
           </View>
-          <View style={[styles.periodNav, { backgroundColor: colors.bgCard }]}>
+          <View style={[styles.periodNav, { backgroundColor: colors.bgCard, borderRadius: colors.cardRadius, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}>
             <Pressable accessibilityRole="button" accessibilityLabel="Periode sebelumnya" onPress={() => movePeriod(-1)} style={styles.iconButton}>
               <ChevronLeft size={20} color={colors.textPrimary} />
             </Pressable>
-            <Text accessibilityLiveRegion="polite" style={[styles.periodTitle, { color: colors.textPrimary }]}>
+            <Text accessibilityLiveRegion="polite" style={[styles.periodTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>
               {reportRangeLabel(period, range)}
             </Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Periode berikutnya" onPress={() => movePeriod(1)} style={styles.iconButton}>
@@ -218,25 +225,20 @@ export default function ReportScreen() {
           </View>
 
           {period === 'custom' && (
-            <View style={[styles.customForm, { backgroundColor: colors.bgCard }]}>
+            <Card style={styles.customForm}>
               <View style={styles.dateFields}>
                 {([{ key: 'from', label: 'Tanggal awal' }, { key: 'to', label: 'Tanggal akhir' }] as const).map(field => (
                   <View key={field.key} style={styles.dateField}>
-                    <Text style={[styles.label, { color: colors.textSecondary }]}>{field.label}</Text>
-                    <TextInput
-                      accessibilityLabel={field.label}
-                      accessibilityHint="Gunakan format tahun-bulan-tanggal"
+                    <DatePickerField
+                      compact
+                      label={field.label}
                       value={draft[field.key]}
-                      onChangeText={value => {
+                      onChange={value => {
                         setDraft(previous => ({ ...previous, [field.key]: value }));
                         setDateError(false);
                       }}
-                      keyboardType="numbers-and-punctuation"
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      placeholder="YYYY-MM-DD"
-                      placeholderTextColor={colors.textMuted}
-                      style={[styles.input, { color: colors.textPrimary, backgroundColor: colors.bgInput, borderColor: colors.border }]}
+                      maxDate={field.key === 'from' ? (draft.to || undefined) : undefined}
+                      minDate={field.key === 'to' ? (draft.from || undefined) : undefined}
                     />
                   </View>
                 ))}
@@ -258,7 +260,7 @@ export default function ReportScreen() {
               >
                 <Text style={[styles.buttonText, { color: colors.onAccent }]}>Terapkan tanggal</Text>
               </Pressable>
-            </View>
+            </Card>
           )}
 
           {owner && (
@@ -267,7 +269,8 @@ export default function ReportScreen() {
               <ScrollView
                 horizontal
                 contentContainerStyle={styles.walletChips}
-                showsHorizontalScrollIndicator
+                showsHorizontalScrollIndicator={false}
+                showsVerticalScrollIndicator={false}
               >
                 <FilterChip label="Semua dompet" selected={accountId === null} onPress={() => setAccountFilter(undefined)} />
                 {wallets?.map(wallet => (
@@ -309,38 +312,55 @@ export default function ReportScreen() {
 
           {snapshot && (
             <>
-              <GradientCard>
-                <Text style={[styles.noteLabel, { color: colors.noteSoft }]}>Arus kas bersih</Text>
-                <Nominal
-                  value={formatNumber(Math.abs(snapshot.income - snapshot.expense))}
-                  sign={snapshot.income - snapshot.expense < 0 ? '−' : '+'}
-                  color={colors.noteInk}
-                  max={36}
-                />
-                <View style={styles.summary}>
-                  <SummaryTile label="Pemasukan" value={`+${formatNumber(snapshot.income)}`} />
-                  <SummaryTile label="Pengeluaran" value={`−${formatNumber(snapshot.expense)}`} />
-                </View>
-              </GradientCard>
+              <Entrance delay={40} distance={16} scaleFrom={0.97} duration={380} playKey={owner}>
+                <GradientCard waveKey={`${reportKey}-${revision}`}>
+                  <Text style={[styles.noteLabel, { color: colors.noteSoft, fontFamily: colors.fontMedium }]}>{t('report_netFlow')}</Text>
+                  <Nominal
+                    value={formatNumber(Math.abs(snapshot.income - snapshot.expense))}
+                    sign={snapshot.income - snapshot.expense < 0 ? '−' : '+'}
+                    color={colors.noteInk}
+                    max={36}
+                    highlight
+                    scramble
+                    scrambleKey={`${reportKey}-${revision}`}
+                    scrambleDelay={100}
+                    scrambleDuration={760}
+                  />
+                  <View style={styles.summary}>
+                    <SummaryTile label={t('common_income')} value={`+${formatNumber(snapshot.income)}`} scrambleKey={`${reportKey}-${revision}-in`} />
+                    <SummaryTile label={t('common_expense')} value={`−${formatNumber(snapshot.expense)}`} scrambleKey={`${reportKey}-${revision}-out`} />
+                  </View>
+                </GradientCard>
+              </Entrance>
               {snapshot.transactions.length > 0 ? (
                 <>
-                  <Pressable
-                    accessibilityRole="button"
-                    aria-busy={exporting}
-                    disabled={!canExport}
-                    onPress={download}
-                    style={[styles.exportButton, { backgroundColor: colors.bgCard }, !canExport && styles.disabled]}
-                  >
-                    {exporting ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <Download size={18} color={colors.textPrimary} />}
-                    <Text style={[styles.buttonText, { color: colors.textPrimary }]}>{exporting ? 'Menyiapkan CSV…' : 'Unduh CSV'}</Text>
-                    <Text style={[styles.label, { color: colors.textSecondary }]}>{snapshot.transactions.length} transaksi</Text>
-                  </Pressable>
+                  <Entrance delay={80} distance={12} duration={320} playKey={owner}>
+                    <Pressable
+                      accessibilityRole="button"
+                      aria-busy={exporting}
+                      disabled={!canExport}
+                      onPress={download}
+                      style={[styles.exportButton, { backgroundColor: colors.bgCard, borderRadius: colors.controlRadius, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors), !canExport && styles.disabled]}
+                    >
+                      {exporting ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <Download size={18} color={colors.textPrimary} />}
+                      <Text style={[styles.buttonText, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{exporting ? t('common_processing') : t('report_exportCsv')}</Text>
+                      <Text style={[styles.label, { color: colors.textSecondary, fontFamily: colors.fontMedium }]}>{snapshot.transactions.length}</Text>
+                    </Pressable>
+                  </Entrance>
                   {failedExport?.key === reportKey && <ReportStatus message={failedExport.message} />}
-                  <CashFlowRatioCard income={snapshot.income} expense={snapshot.expense} />
-                  <CashFlowChart buckets={snapshot.buckets} />
-                  <CategoryBreakdown transactions={snapshot.transactions} />
+                  <Entrance delay={120} distance={16} duration={380} playKey={owner}>
+                    <CashFlowRatioCard income={snapshot.income} expense={snapshot.expense} onScrubChange={setScrubbingPie} />
+                  </Entrance>
+                  <Entrance delay={180} distance={16} duration={380} playKey={owner}>
+                    <CashFlowChart buckets={snapshot.buckets} />
+                  </Entrance>
+                  <Entrance delay={240} distance={16} duration={380} playKey={owner}>
+                    <CategoryBreakdown transactions={snapshot.transactions} onScrubChange={setScrubbingPie} />
+                  </Entrance>
                   {accountId === null && (
-                    <WalletBreakdown transactions={snapshot.transactions} wallets={wallets} />
+                    <Entrance delay={300} distance={16} duration={380} playKey={owner}>
+                      <WalletBreakdown transactions={snapshot.transactions} wallets={wallets} />
+                    </Entrance>
                   )}
                 </>
               ) : (
@@ -394,12 +414,29 @@ function ReportStatus({ message, busy, onRetry }: { message: string; busy?: bool
   );
 }
 
-function SummaryTile({ label, value }: { label: string; value: string }) {
+function SummaryTile({ label, value, scrambleKey }: { label: string; value: string; scrambleKey?: string }) {
   const { colors } = useTheme();
   return (
-    <View style={styles.summaryTile}>
-      <Text style={[styles.label, { color: colors.noteSoft }]}>{label}</Text>
-      <Text selectable numberOfLines={1} adjustsFontSizeToFit style={[styles.amount, { color: colors.noteInk }]}>{value}</Text>
+    <View
+      style={[
+        styles.summaryTile,
+        {
+          backgroundColor: colors.noteTileBg,
+          borderColor: colors.noteTileBorder,
+          borderWidth: colors.sketchInk ? 1.25 : 0,
+        },
+      ]}
+    >
+      <Text style={[styles.label, { color: colors.noteSoft, fontFamily: colors.fontMedium }]}>{label}</Text>
+      <ScrambleText
+        text={value}
+        triggerKey={scrambleKey}
+        delay={160}
+        duration={640}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        style={[styles.amount, { color: colors.noteInk, fontFamily: colors.fontBold }]}
+      />
     </View>
   );
 }
@@ -413,8 +450,17 @@ function compactFigure(amount: number) {
 }
 
 /** Executive summary pie chart comparing total Income vs Expense in the selected period. */
-function CashFlowRatioCard({ income, expense }: { income: number; expense: number }) {
+function CashFlowRatioCard({
+  income,
+  expense,
+  onScrubChange,
+}: {
+  income: number;
+  expense: number;
+  onScrubChange?: (scrubbing: boolean) => void;
+}) {
   const { colors, formatNumber } = useTheme();
+  const [selectedRatio, setSelectedRatio] = useState<number | null>(null);
   const totalFlow = income + expense;
   if (totalFlow <= 0) return null;
   const inPct = Math.round((income / totalFlow) * 100);
@@ -422,9 +468,9 @@ function CashFlowRatioCard({ income, expense }: { income: number; expense: numbe
   const savingsRate = income > 0 ? Math.round(((income - expense) / income) * 100) : null;
 
   return (
-    <View style={[styles.chart, { backgroundColor: colors.bgCard }]}>
+    <Card style={styles.chart}>
       <View style={styles.ratioHeader}>
-        <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary }]}>Rasio arus kas</Text>
+        <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>Rasio arus kas</Text>
         {savingsRate !== null && (
           <View style={[styles.ratioPill, { backgroundColor: savingsRate >= 0 ? colors.greenBg : colors.redBg }]}>
             <Text style={[styles.ratioPillText, { color: savingsRate >= 0 ? colors.green : colors.red }]}>
@@ -434,16 +480,22 @@ function CashFlowRatioCard({ income, expense }: { income: number; expense: numbe
         )}
       </View>
       <View style={styles.ratioBody}>
-        <PieChart
-          size={94}
-          innerRadiusRatio={0}
-          slices={[
-            { id: 'income', label: 'Pemasukan', value: income, color: colors.green },
-            { id: 'expense', label: 'Pengeluaran', value: expense, color: colors.red },
-          ]}
-        />
+        <ChartBloom delay={140} duration={440}>
+          <PieChart
+            size={94}
+            innerRadiusRatio={0}
+            interactionMode="hold"
+            selectedIndex={selectedRatio}
+            onChangeSelection={setSelectedRatio}
+            onScrubChange={onScrubChange}
+            slices={[
+              { id: 'income', label: 'Pemasukan', value: income, color: colors.green },
+              { id: 'expense', label: 'Pengeluaran', value: expense, color: colors.red },
+            ]}
+          />
+        </ChartBloom>
         <View style={styles.ratioLegend}>
-          <View style={styles.ratioRow}>
+          <View style={[styles.ratioRow, selectedRatio === 0 && [styles.ratioRowActive, { backgroundColor: colors.greenBg }]]}>
             <View style={[styles.legendDot, { backgroundColor: colors.green }]} />
             <View style={styles.ratioText}>
               <Text style={[styles.ratioLabel, { color: colors.textSecondary }]}>Pemasukan</Text>
@@ -451,7 +503,7 @@ function CashFlowRatioCard({ income, expense }: { income: number; expense: numbe
             </View>
             <Text style={[styles.ratioPct, { color: colors.green }]}>{inPct}%</Text>
           </View>
-          <View style={styles.ratioRow}>
+          <View style={[styles.ratioRow, selectedRatio === 1 && [styles.ratioRowActive, { backgroundColor: colors.redBg }]]}>
             <View style={[styles.legendDot, { backgroundColor: colors.red }]} />
             <View style={styles.ratioText}>
               <Text style={[styles.ratioLabel, { color: colors.textSecondary }]}>Pengeluaran</Text>
@@ -461,13 +513,21 @@ function CashFlowRatioCard({ income, expense }: { income: number; expense: numbe
           </View>
         </View>
       </View>
-    </View>
+    </Card>
   );
 }
 
-/** Interactive pie chart & ranked category breakdown. Tap any wedge or row to inspect it. */
-function CategoryBreakdown({ transactions }: { transactions: ReportTransaction[] }) {
+/** Interactive pie chart & ranked category breakdown. Tap or drag any wedge to inspect it. */
+function CategoryBreakdown({
+  transactions,
+  onScrubChange,
+}: {
+  transactions: ReportTransaction[];
+  onScrubChange?: (scrubbing: boolean) => void;
+}) {
   const { colors, formatNumber } = useTheme();
+  const { t } = useLanguage();
+  useCustomCategoryVersion();
   const [kind, setKind] = useState<'expense' | 'income'>('expense');
   const [selected, setSelected] = useState<number | null>(null);
 
@@ -500,9 +560,9 @@ function CategoryBreakdown({ transactions }: { transactions: ReportTransaction[]
     : (kind === 'expense' ? 'Total keluar' : 'Total masuk');
 
   return (
-    <View style={[styles.chart, { backgroundColor: colors.bgCard }]}>
+    <Card style={styles.chart}>
       <View style={styles.breakHead}>
-        <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary }]}>Per kategori</Text>
+        <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{t('report_categoryShare')}</Text>
         <View style={[styles.miniSegment, { backgroundColor: colors.bgInput }]}>
           {(['expense', 'income'] as const).map((value) => (
             <Pressable
@@ -520,16 +580,20 @@ function CategoryBreakdown({ transactions }: { transactions: ReportTransaction[]
       {rows.length ? (
         <>
           <View style={styles.donutRow}>
-            <PieChart
-              size={168}
-              innerRadiusRatio={0.54}
-              slices={pieSlices}
-              selectedIndex={selected}
-              onSelect={(idx) => setSelected((prev) => (prev === idx ? null : idx))}
-              centerTitle={centerTitle}
-              centerSubtitle={centerSubtitle}
-            />
-            <Text style={[styles.tapHint, { color: colors.textMuted }]}>Ketuk bagian diagram untuk melihat rincian</Text>
+            <ChartBloom delay={140} duration={440}>
+              <PieChart
+                size={168}
+                innerRadiusRatio={0.54}
+                interactionMode="hold"
+                slices={pieSlices}
+                selectedIndex={selected}
+                onChangeSelection={setSelected}
+                onScrubChange={onScrubChange}
+                centerTitle={centerTitle}
+                centerSubtitle={centerSubtitle}
+              />
+            </ChartBloom>
+            <Text style={[styles.tapHint, { color: colors.textMuted }]}>Tahan & geser diagram untuk melihat rincian</Text>
           </View>
           {rows.map(([label, entry], idx) => {
             const share = entry.amount / total;
@@ -563,7 +627,7 @@ function CategoryBreakdown({ transactions }: { transactions: ReportTransaction[]
       ) : (
         <Text style={[styles.label, { color: colors.textSecondary }]}>{kind === 'expense' ? 'Belum ada pengeluaran' : 'Belum ada pemasukan'} pada periode ini.</Text>
       )}
-    </View>
+    </Card>
   );
 }
 
@@ -586,7 +650,7 @@ function WalletBreakdown({
   const total = rows.reduce((sum, [, entry]) => sum + entry.amount, 0);
 
   return (
-    <View style={[styles.chart, { backgroundColor: colors.bgCard }]}>
+    <Card style={styles.chart}>
       <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary }]}>Aktivitas per dompet</Text>
       {rows.map(([accountName, entry], idx) => {
         const meta = wallets?.find((w) => w.name === accountName);
@@ -617,7 +681,7 @@ function WalletBreakdown({
           </View>
         );
       })}
-    </View>
+    </Card>
   );
 }
 
@@ -633,7 +697,7 @@ function CashFlowChart({ buckets }: { buckets: Awaited<ReturnType<typeof fetchRe
   const selected = activeBucket !== null ? buckets[activeBucket] : undefined;
 
   return (
-    <View style={[styles.chart, { backgroundColor: colors.bgCard }]}>
+    <Card style={styles.chart}>
       <View style={styles.ratioHeader}>
         <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary }]}>Tren arus kas</Text>
         <Text style={[styles.tapHint, { color: colors.textMuted }]}>Ketuk batang</Text>
@@ -666,7 +730,7 @@ function CashFlowChart({ buckets }: { buckets: Awaited<ReturnType<typeof fetchRe
               <View key={pos} style={[styles.gridLine, { top: `${pos * 100}%`, borderColor: colors.border }]} />
             ))}
           </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.bars}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} showsVerticalScrollIndicator={false} contentContainerStyle={styles.bars}>
             {buckets.map((bucket, idx) => {
               const isSelected = activeBucket === idx;
               return (
@@ -692,36 +756,36 @@ function CashFlowChart({ buckets }: { buckets: Awaited<ReturnType<typeof fetchRe
           </ScrollView>
         </View>
       </View>
-    </View>
+    </Card>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { width: '100%', alignSelf: 'center', paddingHorizontal: 18, paddingTop: 12, paddingBottom: 32, gap: 16 },
-  heading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  pageTitle: { flexShrink: 1, fontSize: 24, fontFamily: fonts.display, letterSpacing: -0.5 },
+  content: { width: '100%', alignSelf: 'center', paddingHorizontal: 14, paddingTop: 8, paddingBottom: 24, gap: 12 },
+  heading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  pageTitle: { flexShrink: 1, fontSize: 21, fontFamily: fonts.display, letterSpacing: -0.5 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  chip: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 22, borderWidth: 1, justifyContent: 'center' },
-  iconButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-  buttonText: { fontSize: 13, fontFamily: fonts.semibold },
-  periodNav: { flexDirection: 'row', alignItems: 'center', borderRadius: 20, gap: 4, paddingVertical: 4, paddingHorizontal: 4 },
-  periodTitle: { flex: 1, fontSize: 16, fontFamily: fonts.semibold, textAlign: 'center' },
-  customForm: { padding: 16, gap: 12, borderRadius: 20 },
-  dateFields: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  dateField: { flex: 1, minWidth: 116, gap: 5 },
-  input: { minHeight: 48, padding: 12, borderRadius: 14, borderWidth: 1, fontSize: 14, fontFamily: fonts.mono },
-  applyButton: { minHeight: 46, alignSelf: 'flex-start', justifyContent: 'center', paddingHorizontal: 18, borderRadius: 14 },
+  chip: { minHeight: 36, paddingHorizontal: 11, paddingVertical: 6, borderRadius: 18, borderWidth: 1, justifyContent: 'center' },
+  iconButton: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  buttonText: { fontSize: 12.5, fontFamily: fonts.semibold },
+  periodNav: { flexDirection: 'row', alignItems: 'center', borderRadius: 16, gap: 4, paddingVertical: 3, paddingHorizontal: 4 },
+  periodTitle: { flex: 1, fontSize: 14.5, fontFamily: fonts.semibold, textAlign: 'center' },
+  customForm: { padding: 13, gap: 10, borderRadius: 18 },
+  dateFields: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  dateField: { flex: 1, minWidth: 116, gap: 4 },
+  input: { minHeight: 44, padding: 10, borderRadius: 12, borderWidth: 1, fontSize: 13.5, fontFamily: fonts.mono },
+  applyButton: { minHeight: 40, alignSelf: 'flex-start', justifyContent: 'center', paddingHorizontal: 16, borderRadius: 12 },
   disabled: { opacity: 0.55 },
-  walletFilter: { gap: 6 },
-  walletChips: { flexDirection: 'row', gap: 8, paddingBottom: 3 },
-  label: { fontSize: 13, fontFamily: fonts.regular },
-  noteLabel: { fontFamily: fonts.semibold, fontSize: 13 },
-  summary: { flexDirection: 'row', gap: 10, marginTop: 12 },
-  summaryTile: { flex: 1, minWidth: 0, padding: 12, gap: 2, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.14)' },
-  amount: { fontSize: 16, fontFamily: fonts.bold, fontVariant: ['tabular-nums'] },
-  chart: { borderRadius: 20, padding: 16, gap: 12 },
-  chartTitle: { fontSize: 16, fontFamily: fonts.bold },
+  walletFilter: { gap: 5 },
+  walletChips: { flexDirection: 'row', gap: 6, paddingBottom: 2 },
+  label: { fontSize: 12.5, fontFamily: fonts.regular },
+  noteLabel: { fontFamily: fonts.semibold, fontSize: 12.5 },
+  summary: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  summaryTile: { flex: 1, minWidth: 0, padding: 9, gap: 2, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.14)' },
+  amount: { fontSize: 14.5, fontFamily: fonts.bold, fontVariant: ['tabular-nums'] },
+  chart: { borderRadius: 18, padding: 13, gap: 10 },
+  chartTitle: { fontSize: 15, fontFamily: fonts.bold },
   chartRow: { flexDirection: 'row', gap: 12 },
   legend: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   legendDot: { width: 9, height: 9, borderRadius: 5 },
@@ -729,8 +793,9 @@ const styles = StyleSheet.create({
   ratioPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
   ratioPillText: { fontSize: 12, fontFamily: fonts.bold, fontVariant: ['tabular-nums'] },
   ratioBody: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  ratioLegend: { flex: 1, gap: 10, minWidth: 0 },
-  ratioRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  ratioLegend: { flex: 1, gap: 6, minWidth: 0 },
+  ratioRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 10 },
+  ratioRowActive: { paddingVertical: 6 },
   ratioText: { flex: 1, minWidth: 0 },
   ratioLabel: { fontSize: 12, fontFamily: fonts.regular },
   ratioVal: { fontSize: 13.5, fontFamily: fonts.bold, fontVariant: ['tabular-nums'] },

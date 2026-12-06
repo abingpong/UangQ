@@ -5,12 +5,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { Camera, Mic, PenLine, Plus } from 'lucide-react-native';
 import { fonts, radius } from '../constants/type';
+import { useLanguage } from '../context/LanguageContext';
+import type { TranslationKey } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import type { CaptureChoice } from './CaptureSheet';
 
 interface BranchSpec {
   choice: CaptureChoice;
-  label: string;
+  key: TranslationKey;
   dx: number;
   dy: number;
   size: number;
@@ -18,9 +20,9 @@ interface BranchSpec {
 
 // Rekam suara sits in the middle (dx = 0, highest arc); Nota on the left; Tulis manual on the right.
 const BRANCHES: readonly BranchSpec[] = [
-  { choice: 'receipt', label: 'Nota', dx: -98, dy: -66, size: 54 },
-  { choice: 'voice', label: 'Rekam suara', dx: 0, dy: -116, size: 60 },
-  { choice: 'manual', label: 'Tulis manual', dx: 98, dy: -66, size: 54 },
+  { choice: 'receipt', key: 'capture_receipt', dx: -98, dy: -66, size: 54 },
+  { choice: 'voice', key: 'capture_voice', dx: 0, dy: -116, size: 60 },
+  { choice: 'manual', key: 'capture_manual', dx: 98, dy: -66, size: 54 },
 ];
 
 const CANVAS_W = 280;
@@ -38,6 +40,7 @@ export default function CaptureFan({ visible, onClose, onChoose }: {
   onChoose: (choice: CaptureChoice) => void;
 }) {
   const { colors } = useTheme();
+  const { t } = useLanguage();
   const insets = useSafeAreaInsets();
   const [rendered, setRendered] = useState(visible);
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -152,7 +155,7 @@ export default function CaptureFan({ visible, onClose, onChoose }: {
             >
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={branch.label}
+                accessibilityLabel={t(branch.key)}
                 onPress={() => onChoose(branch.choice)}
                 style={({ pressed }) => [
                   styles.branchTouch,
@@ -194,7 +197,7 @@ export default function CaptureFan({ visible, onClose, onChoose }: {
                         width: branch.size,
                         height: branch.size,
                         borderRadius: branch.size / 2,
-                        backgroundColor: colors.bgCard,
+                        backgroundColor: colors.bgCardSolid,
                         borderColor: colors.accent,
                       },
                     ]}
@@ -203,8 +206,8 @@ export default function CaptureFan({ visible, onClose, onChoose }: {
                   </View>
                 )}
                 <View style={[styles.labelPill, { backgroundColor: colors.bgModal, borderColor: colors.border }]}>
-                  <Text numberOfLines={1} style={[styles.labelText, { color: colors.textPrimary }]}>
-                    {branch.label}
+                  <Text numberOfLines={1} style={[styles.labelText, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>
+                    {t(branch.key)}
                   </Text>
                 </View>
               </Pressable>

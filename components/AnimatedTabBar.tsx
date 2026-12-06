@@ -8,12 +8,14 @@ import Svg, { Path } from 'react-native-svg';
 import { ChartPie, House, Plus, ReceiptText, UserRound } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
 import { fonts } from '../constants/type';
+import { useLanguage } from '../context/LanguageContext';
+import type { TranslationKey } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import type { ThemeColors } from '../context/ThemeContext';
 import { useTour } from '../context/TourContext';
 import type { TourTarget } from '../context/TourContext';
 
-const HIDDEN_ON = ['TransactionForm', 'Accounts'];
+const HIDDEN_ON = ['TransactionForm', 'Accounts', 'Transfer', 'Budgets', 'Goals', 'Debts', 'Categories', 'Feedback'];
 const PILL_HEIGHT = 62;
 const PILL_RADIUS = 22;
 const HEADROOM = 20;
@@ -22,11 +24,11 @@ const NOTCH_HALF_W = 28;
 const NOTCH_DEPTH = 24;
 const BUBBLE_SIZE = 44;
 
-const TAB_META: Record<string, { icon: LucideIcon; label: string; tourTarget?: TourTarget }> = {
-  Beranda: { icon: House, label: 'Beranda' },
-  Riwayat: { icon: ReceiptText, label: 'Riwayat', tourTarget: 'history' },
-  Laporan: { icon: ChartPie, label: 'Laporan', tourTarget: 'report' },
-  Akun: { icon: UserRound, label: 'Akun', tourTarget: 'account' },
+const TAB_META: Record<string, { icon: LucideIcon; key: TranslationKey; tourTarget?: TourTarget }> = {
+  Beranda: { icon: House, key: 'tab_home' },
+  Riwayat: { icon: ReceiptText, key: 'tab_history', tourTarget: 'history' },
+  Laporan: { icon: ChartPie, key: 'tab_report', tourTarget: 'report' },
+  Akun: { icon: UserRound, key: 'tab_account', tourTarget: 'account' },
 };
 
 const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
@@ -138,6 +140,16 @@ const NotchedIndicator = memo(function NotchedIndicator({
   if (barWidth <= 0) return null;
   const cx = notchX ?? slotCenterX(visualIndex, barWidth, slotCount);
 
+  const bubbleSolid = colors.sketchInk
+    ? [colors.noteHighlight ?? '#FCE96A', colors.noteHighlight ?? '#FCE96A'] as const
+    : [colors.gradient[0], colors.gradient[2]] as const;
+  const bubbleIconColor = colors.sketchInk ? colors.ink : colors.noteInk;
+  const bubbleOutlineStyle = colors.sketchInk
+    ? { borderWidth: 1.75, borderColor: colors.ink }
+    : colors.hardShadow
+      ? { borderWidth: 2, borderColor: colors.surfaceBorder }
+      : null;
+
   return (
     <>
       <View
@@ -145,7 +157,7 @@ const NotchedIndicator = memo(function NotchedIndicator({
           styles.pillShadow,
           {
             shadowColor: colors.shadow,
-            shadowOpacity: colors.dark ? 0.35 : 0.1,
+            shadowOpacity: colors.dark ? 0.35 : colors.sketchInk ? 0.08 : 0.1,
           },
         ]}
       >
@@ -153,6 +165,8 @@ const NotchedIndicator = memo(function NotchedIndicator({
           <Path
             d={buildNotchedPillPath(barWidth, PILL_HEIGHT, PILL_RADIUS, cx)}
             fill={colors.bgTabBar}
+            stroke={colors.surfaceBorderWidth > 0 ? colors.surfaceBorder : 'none'}
+            strokeWidth={colors.surfaceBorderWidth > 0 ? Math.min(2, colors.surfaceBorderWidth) : 0}
           />
         </Svg>
       </View>
@@ -163,7 +177,7 @@ const NotchedIndicator = memo(function NotchedIndicator({
           styles.bubbleWrap,
           {
             left: cx - BUBBLE_SIZE / 2,
-            shadowColor: colors.accent,
+            shadowColor: colors.sketchInk ? colors.shadow : colors.accent,
             transform: [
               { translateY: bubblePop.interpolate({ inputRange: [0.65, 1], outputRange: [10, 0] }) },
               { scale: bubblePop.interpolate({ inputRange: [0.65, 1], outputRange: [0.82, 1] }) },
@@ -172,10 +186,10 @@ const NotchedIndicator = memo(function NotchedIndicator({
         ]}
       >
         <LinearGradient
-          colors={[colors.gradient[0], colors.gradient[2]]}
+          colors={bubbleSolid}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
-          style={styles.bubble}
+          style={[styles.bubble, bubbleOutlineStyle]}
         >
           {fanOpen ? (
             <Animated.View
@@ -185,10 +199,10 @@ const NotchedIndicator = memo(function NotchedIndicator({
                 ],
               }}
             >
-              <Plus size={22} color="#FFFFFF" strokeWidth={2.6} />
+              <Plus size={22} color={bubbleIconColor} strokeWidth={2.6} />
             </Animated.View>
           ) : (
-            <ActiveIcon size={20} color="#FFFFFF" strokeWidth={2.3} />
+            <ActiveIcon size={20} color={bubbleIconColor} strokeWidth={2.3} />
           )}
         </LinearGradient>
       </Animated.View>
@@ -207,6 +221,7 @@ interface Props extends BottomTabBarProps {
  */
 export default function AnimatedTabBar({ state, navigation, fanOpen, onToggleFan }: Props) {
   const { colors } = useTheme();
+  const { t } = useLanguage();
   const { registerTarget } = useTour();
   const insets = useSafeAreaInsets();
   const [barWidth, setBarWidth] = useState(0);
@@ -228,7 +243,7 @@ export default function AnimatedTabBar({ state, navigation, fanOpen, onToggleFan
   const ActiveIcon = activeMeta.icon;
 
   return (
-    <View style={[styles.outer, { backgroundColor: colors.bgPrimary, paddingBottom: bottomPad }]}>
+    <View style={[styles.outer, { backgroundColor: colors.bgScreen, paddingBottom: bottomPad }]}>
       <View
         onLayout={(event) => {
           const w = event.nativeEvent.layout.width;
@@ -255,22 +270,26 @@ export default function AnimatedTabBar({ state, navigation, fanOpen, onToggleFan
                   <View ref={(node) => registerTarget('capture', node)} collapsable={false}>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={fanOpen ? 'Tutup menu catat transaksi' : 'Catat transaksi'}
+                      accessibilityLabel={fanOpen ? 'Tutup menu catat transaksi' : t('tab_record')}
                       accessibilityHint="Pilih rekam suara, foto nota, atau tulis manual"
                       onPress={onToggleFan}
                       style={({ pressed }) => [
                         styles.plusBtn,
-                        !fanOpen && { backgroundColor: colors.accentSoft },
+                        !fanOpen && {
+                          backgroundColor: colors.accentSoft,
+                          borderWidth: colors.sketchInk ? 1.5 : 0,
+                          borderColor: colors.sketchInk ? colors.ink : 'transparent',
+                        },
                         { transform: [{ scale: pressed ? 0.92 : 1 }] },
                       ]}
                     >
                       {fanOpen ? (
                         <View style={styles.catLabelWrap}>
                           <View style={styles.iconSlot} />
-                          <Text numberOfLines={1} style={[styles.tabLabel, { color: colors.tabActive }]}>Catat</Text>
+                          <Text numberOfLines={1} style={[styles.tabLabel, { color: colors.tabActive, fontFamily: colors.fontSemibold }]}>{t('tab_record')}</Text>
                         </View>
                       ) : (
-                        <Plus size={22} color={colors.accent} strokeWidth={2.5} />
+                        <Plus size={22} color={colors.sketchInk ? colors.ink : colors.accent} strokeWidth={2.5} />
                       )}
                     </Pressable>
                   </View>
@@ -279,7 +298,8 @@ export default function AnimatedTabBar({ state, navigation, fanOpen, onToggleFan
             }
 
             const focused = !fanOpen && state.index === index;
-            const meta = TAB_META[route.name] ?? { icon: House, label: route.name };
+            const meta = TAB_META[route.name] ?? { icon: House, key: 'tab_home' as TranslationKey };
+            const label = t(meta.key);
             const Icon = meta.icon;
 
             const onPress = () => {
@@ -299,7 +319,7 @@ export default function AnimatedTabBar({ state, navigation, fanOpen, onToggleFan
                 <Pressable
                   accessibilityRole="button"
                   accessibilityState={{ selected: focused }}
-                  accessibilityLabel={meta.label}
+                  accessibilityLabel={label}
                   onPress={onPress}
                   style={styles.tabTouch}
                 >
@@ -315,10 +335,10 @@ export default function AnimatedTabBar({ state, navigation, fanOpen, onToggleFan
                       numberOfLines={1}
                       style={[
                         styles.tabLabel,
-                        { color: focused ? colors.tabActive : colors.tabInactive },
+                        { color: focused ? colors.tabActive : colors.tabInactive, fontFamily: colors.fontSemibold },
                       ]}
                     >
-                      {meta.label}
+                      {label}
                     </Text>
                   </View>
                 </Pressable>

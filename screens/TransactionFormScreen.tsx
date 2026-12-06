@@ -1,24 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Animated, Easing, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, usePreventRemove } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { randomUUID } from 'expo-crypto';
-import { RotateCcw, Sparkles } from 'lucide-react-native';
+import { RotateCcw, Sparkles, Trash2 } from 'lucide-react-native';
 import { ActionButton, Card, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles } from '../components/FinanceUI';
 import { CategoryIcon } from '../components/CategoryIcon';
+import DatePickerField from '../components/DatePickerField';
 import { ProviderLogo } from '../components/ProviderLogo';
 import QuickCapture from '../components/QuickCapture';
 import type { CaptureMode } from '../components/QuickCapture';
 import { pickWebReceiptImage } from '../lib/capture';
 import type { ReceiptImage, TransactionDraft } from '../lib/capture';
 import { fonts, radius } from '../constants/type';
-import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, resolveProvider } from '../constants/theme';
+import { resolveProvider } from '../constants/theme';
+import { useCategories } from '../context/CategoriesContext';
 import { useAuth } from '../context/AuthContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
-import { StaleDataError, deleteTransaction, fetchTransaction, fetchWallets, getCachedWallets, saveTransaction } from '../lib/financeData';
+import { useToast } from '../context/ToastContext';
+import { StaleDataError, deleteTransaction, fetchTransaction, fetchWallets, getCachedTransactions, getCachedWallets, saveTransaction } from '../lib/financeData';
 import type { SaveRequest, Transaction, TransactionKind, Wallet } from '../lib/financeData';
 import { localDateKey, parseRupiah, transactionTimestamp } from '../lib/transactionInput';
+import { QUICK_NOTES, addQuickRupiah, appendThousands, formatLiveRupiahInput, frequentCategories } from '../lib/uxHelpers';
 import type { HomeStackParamList } from '../navigation/MainTabNavigator';
 
 type Props = NativeStackScreenProps<HomeStackParamList, 'TransactionForm'>;
@@ -35,6 +39,9 @@ interface Draft {
 export default function TransactionFormScreen({ navigation, route }: Props) {
   const { user } = useAuth();
   const { colors, formatNumber } = useTheme();
+  const { showToast } = useToast();
+  const insets = useSafeAreaInsets();
+  const { expense: expenseCategories, income: incomeCategories } = useCategories();
   const userId = user?.id;
   const transactionId = route.params?.transactionId;
   const captureMode = route.params?.capture;
@@ -130,8 +137,15 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
   }, [userId, transactionId, loadVersion]));
 
   const eligibleWallets = wallets.filter((wallet) => !wallet.archived_at || wallet.id === original?.account_id);
-  const categories = (draft.type === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES).map((category) => category.name);
-  if (original?.categories?.type === draft.type && !categories.includes(original.categories.name)) categories.unshift(original.categories.name);
+  const categories = useMemo(() => {
+    const base = [...(draft.type === 'expense' ? expenseCategories : incomeCategories)];
+    if (original?.categories?.type === draft.type && !base.includes(original.categories.name)) base.unshift(original.categories.name);
+    return base;
+  }, [draft.type, expenseCategories, incomeCategories, original]);
+  const topCategories = useMemo(
+    () => frequentCategories(getCachedTransactions(userId, {}, 40)?.rows ?? [], draft.type, categories, 4),
+    [userId, draft.type, categories],
+  );
   const locked = !saved && (saving || !!retryRequest);
   const input = [financeStyles.input, { color: colors.textPrimary, backgroundColor: colors.bgInput, borderColor: colors.border }];
   const label = [financeStyles.label, { color: colors.textPrimary }];
@@ -172,7 +186,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
   }, [locked]);
 
   function applyCapture(result: TransactionDraft, kind: CaptureMode) {
-    const names = (result.type === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES).map((category) => category.name);
+    const names = result.type === 'expense' ? expenseCategories : incomeCategories;
     setError('');
     setDraft((previous) => ({
       ...previous,
@@ -197,6 +211,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
     try {
       await deleteTransaction(userId!, transactionId);
       setConfirmDelete(false);
+      showToast('Transaksi dihapus.', 'info');
       setSaved(true);
     } catch {
       setConfirmDelete(false);
@@ -244,6 +259,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
       await saveTransaction(userId, request);
       if (!focused.current) return;
       setRetryRequest(null);
+      showToast(`${request.type === 'income' ? 'Pemasukan' : 'Pengeluaran'} Rp${formatNumber(request.amount)} tersimpan.`);
       setSaved(true);
     } catch (reason) {
       if (!focused.current) return;
@@ -266,7 +282,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
   }
 
   return (
-    <SafeAreaView style={[financeStyles.screen, { backgroundColor: colors.bgPrimary }]}>
+    <SafeAreaView style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
       <Animated.View
         style={[
           financeStyles.screen,
@@ -278,7 +294,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
       >
         <ScreenHeader title={headerTitle} onBack={() => navigation.goBack()} />
         <KeyboardAvoidingView style={financeStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={[financeStyles.content, styles.form]} keyboardShouldPersistTaps="handled">
+        <ScrollView contentContainerStyle={[financeStyles.content, styles.form]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
           {isCaptureStage ? (
             <QuickCapture
               key={`${captureKey}-${redoKey}`}
@@ -286,7 +302,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
               autoStart={captureMode === 'manual' ? undefined : captureMode}
               initialReceipt={redoReceipt ?? initialReceipt}
               disabled={locked}
-              categories={{ income: INCOME_CATEGORIES.map((item) => item.name), expense: EXPENSE_CATEGORIES.map((item) => item.name) }}
+              categories={{ income: incomeCategories, expense: expenseCategories }}
               onDraft={applyCapture}
               onCancel={() => navigation.goBack()}
               onSwitchManual={() => setManualOverride(true)}
@@ -299,7 +315,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                 <QuickCapture
                   key={captureKey}
                   disabled={locked}
-                  categories={{ income: INCOME_CATEGORIES.map((item) => item.name), expense: EXPENSE_CATEGORIES.map((item) => item.name) }}
+                  categories={{ income: incomeCategories, expense: expenseCategories }}
                   onDraft={applyCapture}
                 />
               )}
@@ -368,7 +384,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                   <TextInput
                     accessibilityLabel="Nominal dalam Rupiah"
                     value={draft.amount}
-                    onChangeText={(amount) => update({ amount })}
+                    onChangeText={(raw) => update({ amount: formatLiveRupiahInput(raw) })}
                     maxLength={26}
                     keyboardType="numeric"
                     placeholder="0"
@@ -377,9 +393,50 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                     editable={!locked}
                   />
                 </View>
+                <View style={styles.quickAmtRow}>
+                  {([
+                    ['+10rb', () => update({ amount: addQuickRupiah(draft.amount, 10_000) })],
+                    ['+25rb', () => update({ amount: addQuickRupiah(draft.amount, 25_000) })],
+                    ['+50rb', () => update({ amount: addQuickRupiah(draft.amount, 50_000) })],
+                    ['+100rb', () => update({ amount: addQuickRupiah(draft.amount, 100_000) })],
+                    ['000', () => update({ amount: appendThousands(draft.amount) })],
+                  ] as const).map(([chipLabel, onTap]) => (
+                    <Pressable
+                      key={chipLabel}
+                      accessibilityRole="button"
+                      disabled={locked}
+                      onPress={onTap}
+                      style={({ pressed }) => [
+                        styles.quickAmtChip,
+                        {
+                          backgroundColor: pressed ? colors.accentSoft : colors.bgInput,
+                          borderColor: colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.quickAmtText, { color: colors.accent, fontFamily: colors.fontBold }]}>{chipLabel}</Text>
+                    </Pressable>
+                  ))}
+                </View>
               </Card>
               <View style={financeStyles.field}>
                 <Text style={label}>Kategori</Text>
+                {topCategories.length > 0 && (
+                  <View style={styles.freqWrap}>
+                    <Text style={[styles.freqLabel, { color: colors.textSecondary, fontFamily: colors.fontMedium }]}>Sering dipakai:</Text>
+                    <View style={financeStyles.choices}>
+                      {topCategories.map((catName) => (
+                        <Choice
+                          key={catName}
+                          label={catName}
+                          selected={draft.category === catName}
+                          disabled={locked}
+                          onPress={() => update({ category: catName })}
+                        />
+                      ))}
+                    </View>
+                  </View>
+                )}
                 <View style={styles.grid}>
                   {categories.map((name, position) => {
                     const selected = draft.category === name;
@@ -393,7 +450,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                         onPress={() => update({ category: name })}
                         style={[styles.cat, position % 4 !== 3 && styles.catGap, { backgroundColor: selected ? colors.accentSoft : colors.bgCard, borderColor: selected ? colors.accent : 'transparent' }]}
                       >
-                        <CategoryIcon name={name} type={draft.type} size={40} />
+                        <CategoryIcon name={name} type={draft.type} size={32} />
                         <Text numberOfLines={2} style={[styles.catText, { color: selected ? colors.accent : colors.textPrimary }]}>{name}</Text>
                       </Pressable>
                     );
@@ -426,21 +483,80 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                   </>
                 )}
               </View>
-              <View style={financeStyles.field}>
-                <Text style={label}>Tanggal</Text>
-                <TextInput accessibilityLabel="Tanggal transaksi, tahun-bulan-hari" autoCorrect={false} autoCapitalize="none" maxLength={10} value={draft.date} onChangeText={(date) => update({ date })} placeholder="YYYY-MM-DD" placeholderTextColor={colors.textMuted} style={[input, financeStyles.amount]} editable={!locked} />
-                <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>Tahun-bulan-hari</Text>
-              </View>
+              <DatePickerField
+                label="Tanggal"
+                value={draft.date}
+                onChange={(date) => update({ date })}
+                maxDate={localDateKey(new Date())}
+                disabled={locked}
+              />
               <View style={financeStyles.field}>
                 <Text style={label}>Catatan (opsional)</Text>
                 <TextInput accessibilityLabel="Catatan transaksi" multiline maxLength={300} value={draft.notes} onChangeText={(notes) => update({ notes })} placeholder="Makan siang" placeholderTextColor={colors.textMuted} style={input} editable={!locked} />
+                <View style={styles.quickAmtRow}>
+                  {QUICK_NOTES[draft.type].map((preset) => (
+                    <Pressable
+                      key={preset}
+                      accessibilityRole="button"
+                      disabled={locked}
+                      onPress={() => update({ notes: preset })}
+                      style={({ pressed }) => [
+                        styles.quickAmtChip,
+                        {
+                          backgroundColor: draft.notes === preset || pressed ? colors.accentSoft : colors.bgCard,
+                          borderColor: draft.notes === preset ? colors.accent : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.quickAmtText, { color: draft.notes === preset ? colors.accent : colors.textSecondary, fontFamily: colors.fontSemibold }]}>{preset}</Text>
+                    </Pressable>
+                  ))}
+                </View>
               </View>
               {!!error && <InlineNotice message={error} />}
-              <ActionButton label={saving ? 'Menyimpan…' : retryRequest ? 'Coba simpan ulang' : 'Simpan transaksi'} onPress={save} disabled={saving || deleting || (!retryRequest && !eligibleWallets.length)} />
-              {!!transactionId && <ActionButton label="Hapus transaksi" variant="danger" onPress={() => setConfirmDelete(true)} disabled={locked || deleting} />}
             </>
           )}
         </ScrollView>
+        {!isCaptureStage && !loading && !loadError && (
+          <View
+            style={[
+              styles.stickyFooter,
+              {
+                backgroundColor: colors.bgModal,
+                borderTopColor: colors.border,
+                paddingBottom: Math.max(insets.bottom, 12),
+              },
+            ]}
+          >
+            <View style={styles.stickyRow}>
+              <View style={styles.stickySummary}>
+                <Text numberOfLines={1} style={[styles.stickyAmount, { color: draft.type === 'income' ? colors.green : colors.red, fontFamily: colors.fontBold }]}>
+                  {draft.type === 'income' ? '+' : '−'}Rp{draft.amount || '0'}
+                </Text>
+                <Text numberOfLines={1} style={[styles.stickyMeta, { color: colors.textSecondary, fontFamily: colors.fontMedium }]}>
+                  {[draft.category || 'Pilih kategori', eligibleWallets.find((w) => w.id === draft.accountId)?.name].filter(Boolean).join(' · ')}
+                </Text>
+              </View>
+              {!!transactionId && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Hapus transaksi"
+                  disabled={locked || deleting}
+                  onPress={() => setConfirmDelete(true)}
+                  style={[styles.trashBtn, { backgroundColor: colors.redBg, borderColor: colors.red }]}
+                >
+                  <Trash2 size={18} color={colors.red} />
+                </Pressable>
+              )}
+              <ActionButton
+                size="sm"
+                label={saving ? 'Menyimpan…' : retryRequest ? 'Coba simpan ulang' : 'Simpan'}
+                onPress={save}
+                disabled={saving || deleting || (!retryRequest && !eligibleWallets.length)}
+              />
+            </View>
+          </View>
+        )}
         </KeyboardAvoidingView>
       </Animated.View>
       {confirmDelete && <ConfirmDialog title="Hapus transaksi?" message="Transaksi akan dihapus dan saldo dompet dihitung kembali." action="Hapus transaksi" busy={deleting} onConfirm={remove} onCancel={() => setConfirmDelete(false)} />}
@@ -449,21 +565,32 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
 }
 
 const styles = StyleSheet.create({
-  form: { paddingBottom: 40 },
-  captured: { flexDirection: 'row', gap: 10, padding: 14, borderRadius: radius.control + 2, alignItems: 'flex-start' },
-  capturedText: { flex: 1, gap: 4 },
-  capturedTitle: { fontFamily: fonts.semibold, fontSize: 14, lineHeight: 20 },
-  redo: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  amountBox: { gap: 10, padding: 18 },
-  segment: { flexDirection: 'row', borderRadius: radius.chip, padding: 4 },
-  segmentItem: { flex: 1, minHeight: 42, borderRadius: radius.chip, alignItems: 'center', justifyContent: 'center' },
-  segmentText: { fontFamily: fonts.bold, fontSize: 14 },
-  amountLabel: { fontFamily: fonts.medium, fontSize: 13, marginTop: 6 },
-  amountRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  amountPrefix: { fontFamily: fonts.bold, fontSize: 22 },
-  amountInput: { flex: 1, minWidth: 0, fontFamily: fonts.display, fontSize: 38, letterSpacing: -0.8, paddingVertical: 2, fontVariant: ['tabular-nums'] },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 8 },
+  form: { paddingBottom: 24 },
+  captured: { flexDirection: 'row', gap: 10, padding: 12, borderRadius: radius.control + 2, alignItems: 'flex-start' },
+  capturedText: { flex: 1, gap: 3 },
+  capturedTitle: { fontFamily: fonts.semibold, fontSize: 13.5, lineHeight: 19 },
+  redo: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  amountBox: { gap: 6, padding: 13 },
+  segment: { flexDirection: 'row', borderRadius: radius.chip, padding: 3 },
+  segmentItem: { flex: 1, minHeight: 36, borderRadius: radius.chip, alignItems: 'center', justifyContent: 'center' },
+  segmentText: { fontFamily: fonts.bold, fontSize: 13.5 },
+  amountLabel: { fontFamily: fonts.medium, fontSize: 12, marginTop: 4 },
+  amountRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  amountPrefix: { fontFamily: fonts.bold, fontSize: 19 },
+  amountInput: { flex: 1, minWidth: 0, fontFamily: fonts.display, fontSize: 30, letterSpacing: -0.6, paddingVertical: 2, fontVariant: ['tabular-nums'] },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 6 },
   catGap: { marginRight: '2%' },
-  cat: { width: '23.5%', minHeight: 92, borderRadius: radius.control + 2, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 4, paddingVertical: 10 },
-  catText: { fontFamily: fonts.semibold, fontSize: 11.5, textAlign: 'center', lineHeight: 14 },
+  cat: { width: '23.5%', minHeight: 72, borderRadius: radius.control, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 3, paddingVertical: 7 },
+  catText: { fontFamily: fonts.semibold, fontSize: 11, textAlign: 'center', lineHeight: 13 },
+  quickAmtRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
+  quickAmtChip: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.chip, borderWidth: 1 },
+  quickAmtText: { fontSize: 11.5 },
+  freqWrap: { gap: 4, marginBottom: 2 },
+  freqLabel: { fontSize: 11.5 },
+  stickyFooter: { borderTopWidth: 1, paddingHorizontal: 14, paddingTop: 8 },
+  stickyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  stickySummary: { flex: 1, minWidth: 0, gap: 1 },
+  stickyAmount: { fontSize: 14.5, fontVariant: ['tabular-nums'] },
+  stickyMeta: { fontSize: 11 },
+  trashBtn: { width: 42, height: 42, borderRadius: radius.control, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
 });

@@ -26,7 +26,7 @@ export function AuthShell({ title, subtitle, children, footer, onBack, backLabel
     <View style={[styles.screen, { backgroundColor: colors.bgPrimary }]}>
       <StatusBar style="light" />
       <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" bounces={false}>
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" bounces={false} showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
           <LinearGradient colors={colors.gradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[styles.hero, { paddingTop: insets.top + 14 }]}>
             <View style={styles.rings} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
               <Svg width={260} height={260} viewBox="0 0 260 260">

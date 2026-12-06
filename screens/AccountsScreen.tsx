@@ -4,12 +4,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, usePreventRemove } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { randomUUID } from 'expo-crypto';
-import { Archive, ArchiveRestore, Banknote, Building2, Smartphone, Wallet as WalletIcon } from 'lucide-react-native';
+import { Archive, ArchiveRestore, ArrowLeftRight, Banknote, Building2, ChevronRight, Smartphone, Wallet as WalletIcon } from 'lucide-react-native';
 import { GradientCard, Nominal } from '../components/Money';
-import { ActionButton, Card, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles } from '../components/FinanceUI';
+import { Entrance } from '../components/RevealMotion';
+import { ActionButton, Card, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles, surfaceWebStyle } from '../components/FinanceUI';
 import ProviderPicker from '../components/ProviderPicker';
 import { resolveProvider } from '../constants/theme';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
 import { WalletRow } from '../components/WalletNote';
 import { createWallet, fetchWallets, getCachedWallets, setWalletArchived } from '../lib/financeData';
@@ -39,6 +41,7 @@ interface WalletRequest {
 export default function AccountsScreen({ navigation }: Props) {
   const { user } = useAuth();
   const { colors, formatCurrency, formatNumber } = useTheme();
+  const { t } = useLanguage();
   const userId = user?.id;
   const [wallets, setWallets] = useState<Wallet[]>(() => getCachedWallets(userId) ?? []);
   const [loading, setLoading] = useState(() => !(getCachedWallets(userId)?.length));
@@ -191,12 +194,12 @@ export default function AccountsScreen({ navigation }: Props) {
   const total = active.reduce((sum, wallet) => sum + Number(wallet.current_balance), 0);
 
   return (
-    <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgPrimary }]}>
-      <ScreenHeader title="Dompet" onBack={() => navigation.goBack()} action={<ActionButton label={adding ? 'Tutup' : 'Tambah'} onPress={() => { setError(''); setAdding(!adding); }} disabled={locked} />} />
-      <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled">
+    <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
+      <ScreenHeader title={t('wallets_title')} onBack={() => navigation.goBack()} action={<ActionButton size="sm" label={adding ? t('common_close') : t('common_add')} onPress={() => { setError(''); setAdding(!adding); }} disabled={locked} />} />
+      <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
         {!!loadError && <InlineNotice message={loadError} onRetry={refresh} />}
         {adding && (
-          <View style={[styles.form, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
+          <View style={[styles.form, { backgroundColor: colors.bgCard, borderColor: colors.surfaceBorderWidth > 0 ? colors.surfaceBorder : colors.border, borderWidth: Math.max(1, colors.surfaceBorderWidth), borderStyle: colors.surfaceBorderStyle, borderRadius: colors.cardRadius }, surfaceWebStyle(colors)]}>
             <Text accessibilityRole="header" style={[styles.name, { color: colors.textPrimary }]}>Dompet baru</Text>
             <View style={financeStyles.choices}>
               {walletOptions.map((option) => <Choice key={option.type} label={option.label} selected={type === option.type} disabled={locked} onPress={() => {
@@ -235,30 +238,63 @@ export default function AccountsScreen({ navigation }: Props) {
           </View>
         )}
         {!!active.length && (
-          <GradientCard>
-            <Text style={[styles.totalLabel, { color: colors.noteSoft }]}>Saldo {active.length} dompet aktif</Text>
-            <Nominal value={formatNumber(Math.abs(total))} sign={total < 0 ? '−' : undefined} color={colors.noteInk} max={32} />
-            {summary.segments.length > 1 && (
-              <View style={styles.distWrap} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-                {summary.segments.map((seg) => (
-                  <View
-                    key={seg.wallet.id}
-                    style={[styles.distSeg, { flex: seg.balance, backgroundColor: walletColor(seg.colorIndex) }]}
-                  />
-                ))}
-              </View>
-            )}
-          </GradientCard>
+          <Entrance delay={40} distance={16} scaleFrom={0.97} duration={420} playKey={userId}>
+            <GradientCard waveKey={`${userId ?? 'anon'}-${reload}`}>
+              <Text style={[styles.totalLabel, { color: colors.noteSoft }]}>Saldo {active.length} dompet aktif</Text>
+              <Nominal
+                value={formatNumber(Math.abs(total))}
+                sign={total < 0 ? '−' : undefined}
+                color={colors.noteInk}
+                max={32}
+                highlight
+                scramble
+                scrambleKey={`${userId ?? 'anon'}-${reload}-${total}`}
+                scrambleDelay={120}
+                scrambleDuration={780}
+              />
+              {summary.segments.length > 1 && (
+                <View style={styles.distWrap} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                  {summary.segments.map((seg) => (
+                    <View
+                      key={seg.wallet.id}
+                      style={[styles.distSeg, { flex: seg.balance, backgroundColor: walletColor(seg.colorIndex) }]}
+                    />
+                  ))}
+                </View>
+              )}
+            </GradientCard>
+          </Entrance>
         )}
-        {!!active.length && <Card padded={false} style={styles.list}>{summary.items.map((item, pos) => renderWallet(item.wallet, pos))}</Card>}
+        {active.length >= 2 && (
+          <Entrance delay={90} distance={14} duration={380} playKey={userId}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('account_transferTitle')}
+              onPress={() => navigation.navigate('Transfer')}
+              style={({ pressed }) => [styles.transferCard, { backgroundColor: pressed ? colors.bgInput : colors.bgCard, borderRadius: colors.cardRadius, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}
+            >
+              <View style={[styles.transferIcon, { backgroundColor: colors.accentSoft }]}><ArrowLeftRight size={20} color={colors.accent} /></View>
+              <View style={styles.walletDetails}>
+                <Text style={[styles.name, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{t('account_transferTitle')}</Text>
+                <Text style={[financeStyles.muted, { color: colors.textSecondary, fontFamily: colors.fontBody }]}>{t('account_transferDesc')}</Text>
+              </View>
+              <ChevronRight size={18} color={colors.textMuted} />
+            </Pressable>
+          </Entrance>
+        )}
+        {!!active.length && (
+          <Entrance delay={130} distance={16} duration={400} playKey={userId}>
+            <Card padded={false} style={styles.list}>{summary.items.map((item, pos) => renderWallet(item.wallet, pos))}</Card>
+          </Entrance>
+        )}
         {!!archived.length && (
-          <>
+          <Entrance delay={200} distance={14} duration={380} playKey={userId}>
             <View style={styles.archiveHeading}>
               <Archive color={colors.textSecondary} size={18} />
               <Text accessibilityRole="header" style={[styles.name, { color: colors.textPrimary }]}>Arsip</Text>
             </View>
             <Card padded={false} style={styles.list}>{archived.map(renderWallet)}</Card>
-          </>
+          </Entrance>
         )}
       </ScrollView>
       {archiveTarget && (
@@ -276,11 +312,13 @@ export default function AccountsScreen({ navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
-  form: { padding: 16, borderWidth: 1, borderRadius: 20, gap: 14 },
+  form: { padding: 13, borderWidth: 1, borderRadius: 18, gap: 10 },
   list: { overflow: 'hidden' },
-  rowAction: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  transferCard: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 18, padding: 12 },
+  transferIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  rowAction: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   totalLabel: { fontFamily: fonts.semibold, fontSize: 13 },
-  name: { fontSize: 16, fontFamily: fonts.bold },
+  name: { fontSize: 15, fontFamily: fonts.bold },
   walletDetails: { flex: 1, minWidth: 0, gap: 3 },
   empty: { gap: 12, alignItems: 'flex-start' },
   archiveHeading: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 },

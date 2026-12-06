@@ -60,6 +60,137 @@ service cloud.firestore {
             && moved(resource.data.accountId, -signedAmount(resource.data))
             && moved(request.resource.data.accountId, signedAmount(request.resource.data))));
       }
+
+      // Wallet-to-wallet transfer: the source wallet loses amount + fee and the destination
+      // gains amount, both in the same atomic commit. Transfers are immutable (delete + recreate).
+      match /transfers/{transferId} {
+        function validTransfer(data) {
+          return data.keys().hasOnly(['fromAccountId', 'toAccountId', 'fromName', 'toName', 'amount', 'fee', 'notes', 'date', 'createdAt'])
+            && data.fromAccountId is string && data.fromAccountId.size() > 0 && data.fromAccountId.size() <= 128
+            && data.toAccountId is string && data.toAccountId.size() > 0 && data.toAccountId.size() <= 128
+            && data.fromAccountId != data.toAccountId
+            && exists(accountPath(data.fromAccountId)) && exists(accountPath(data.toAccountId))
+            && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 80
+            && data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 80
+            && data.amount is int && data.amount > 0 && data.amount <= 9007199254740991
+            && data.fee is int && data.fee >= 0 && data.fee <= 9007199254740991
+            && (data.notes == null || (data.notes is string && data.notes.size() <= 300))
+            && data.date is timestamp && data.date <= request.time + duration.value(1, 'd')
+            && data.createdAt is timestamp;
+        }
+        function walletsActive(data) {
+          return get(accountPath(data.fromAccountId)).data.archivedAt == null
+            && get(accountPath(data.toAccountId)).data.archivedAt == null;
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validTransfer(request.resource.data) && walletsActive(request.resource.data)
+          && moved(request.resource.data.fromAccountId, -(request.resource.data.amount + request.resource.data.fee))
+          && moved(request.resource.data.toAccountId, request.resource.data.amount);
+        allow delete: if isOwner(uid)
+          && moved(resource.data.fromAccountId, resource.data.amount + resource.data.fee)
+          && moved(resource.data.toAccountId, -resource.data.amount);
+        allow update: if false;
+      }
+
+      match /budgets/{budgetId} {
+        function validBudget(data) {
+          return data.keys().hasOnly(['category', 'limit', 'updatedAt'])
+            && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+            && data.limit is int && data.limit > 0 && data.limit <= 9007199254740991
+            && data.updatedAt is timestamp;
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validBudget(request.resource.data);
+        allow update: if isOwner(uid) && validBudget(request.resource.data)
+          && request.resource.data.category == resource.data.category;
+        allow delete: if isOwner(uid);
+      }
+
+      match /goals/{goalId} {
+        function validGoal(data) {
+          return data.keys().hasOnly(['name', 'target', 'saved', 'deadline', 'createdAt', 'updatedAt'])
+            && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+            && data.target is int && data.target > 0 && data.target <= 9007199254740991
+            && data.saved is int && data.saved >= 0 && data.saved <= 9007199254740991
+            && (data.deadline == null || data.deadline is timestamp)
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validGoal(request.resource.data);
+        allow update: if isOwner(uid) && validGoal(request.resource.data)
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(uid);
+      }
+
+      // Debts / receivables. A debt can be settled exactly once; settling changes only
+      // settledAt and settledAccountId.
+      match /debts/{debtId} {
+        function validDebt(data) {
+          return data.keys().hasOnly(['kind', 'person', 'amount', 'note', 'dueDate', 'createdAt', 'settledAt', 'settledAccountId'])
+            && data.kind in ['lend', 'borrow']
+            && data.person is string && data.person.size() >= 1 && data.person.size() <= 60
+            && data.amount is int && data.amount > 0 && data.amount <= 9007199254740991
+            && (data.note == null || (data.note is string && data.note.size() <= 200))
+            && (data.dueDate == null || data.dueDate is timestamp)
+            && data.createdAt is timestamp
+            && (data.settledAt == null || data.settledAt is timestamp)
+            && (data.settledAccountId == null || (data.settledAccountId is string && data.settledAccountId.size() <= 128));
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validDebt(request.resource.data)
+          && request.resource.data.settledAt == null && request.resource.data.settledAccountId == null;
+        allow update: if isOwner(uid) && validDebt(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['settledAt', 'settledAccountId'])
+          && resource.data.settledAt == null
+          && request.resource.data.settledAt is timestamp
+          && request.resource.data.settledAccountId is string
+          && exists(accountPath(request.resource.data.settledAccountId));
+        allow delete: if isOwner(uid);
+      }
+
+      // User-defined categories (immutable; delete + recreate to change).
+      match /categories/{categoryId} {
+        function validCategory(data) {
+          return data.keys().hasOnly(['name', 'type', 'icon', 'createdAt'])
+            && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+            && data.type in ['income', 'expense']
+            && (data.icon == null || (data.icon is string && data.icon.size() <= 24))
+            && data.createdAt is timestamp;
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validCategory(request.resource.data);
+        allow delete: if isOwner(uid);
+        allow update: if false;
+      }
+
+      // In-app user feedback / bug reports (append-only from client).
+      match /feedback/{feedbackId} {
+        function validMetaField(meta, key) {
+          return meta.get(key, '') is string && meta.get(key, '').size() <= 32;
+        }
+        function validFeedback(data) {
+          return data.keys().hasOnly(['kind', 'title', 'message', 'rating', 'area', 'contactEmail', 'meta', 'status', 'createdAt'])
+            && data.kind in ['suggestion', 'bug', 'other']
+            && (data.title == null || (data.title is string && data.title.size() <= 80))
+            && data.message is string && data.message.trim().size() >= 1 && data.message.size() <= 1000
+            && (data.rating == null || (data.rating is int && data.rating >= 1 && data.rating <= 5))
+            && (data.area == null || (data.area is string && data.area.size() <= 40))
+            && (data.contactEmail == null || (data.contactEmail is string && data.contactEmail.size() <= 120))
+            && data.meta is map
+            && data.meta.keys().hasOnly(['platform', 'appVersion', 'themeMode', 'themeStyle', 'language'])
+            && validMetaField(data.meta, 'platform')
+            && validMetaField(data.meta, 'appVersion')
+            && validMetaField(data.meta, 'themeMode')
+            && validMetaField(data.meta, 'themeStyle')
+            && validMetaField(data.meta, 'language')
+            && data.status == 'open'
+            && data.createdAt is timestamp;
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validFeedback(request.resource.data);
+        allow update, delete: if false;
+      }
     }
   }
 }

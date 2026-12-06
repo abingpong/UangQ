@@ -11,6 +11,8 @@ import {
   type ReportTransaction,
 } from './report';
 import { fetchAllTransactions, fetchWallets } from './financeData';
+import type { Transaction } from './financeData';
+import { fetchTransferFees } from './toolsData';
 
 type ReportAccount = { id: string; name: string; type: string; provider_code: string | null };
 
@@ -29,8 +31,12 @@ export async function fetchReport(
   _signal?: AbortSignal,
   force?: boolean,
 ) {
-  const rows = await fetchAllTransactions(userId, { accountId, from: range.start, to: range.end }, { force });
-  const transactions: RawReportTransaction[] = rows.flatMap((row) => row.transaction_date
+  const [rows, fees] = await Promise.all([
+    fetchAllTransactions(userId, { accountId, from: range.start, to: range.end }, { force }),
+    // Transfer admin fees are real expenses; a failure here must not hide the report.
+    fetchTransferFees(userId, { from: range.start, to: range.end, accountId }).catch(() => [] as Transaction[]),
+  ]);
+  const transactions: RawReportTransaction[] = [...rows, ...fees].flatMap((row) => row.transaction_date
     ? [{ id: row.id, transaction_date: row.transaction_date, amount: row.amount, notes: row.notes, accounts: row.accounts, categories: row.categories }]
     : []);
   return { ...buildReport(transactions, period, range), accountId, period, range };

@@ -72,6 +72,7 @@ export default function IntroScreen({ onFinish }: { onFinish: (next: Destination
         horizontal
         pagingEnabled
         showsHorizontalScrollIndicator={false}
+        showsVerticalScrollIndicator={false}
         onScroll={onScroll}
         scrollEventThrottle={32}
         style={styles.pager}

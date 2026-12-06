@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Animated, Easing, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { ArrowDownLeft, ArrowUpRight, Camera, ChevronDown, ChevronUp, Compass, Eye, EyeOff, Mic, PenLine, Plus, RefreshCw } from 'lucide-react-native';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Camera, ChevronDown, ChevronRight, ChevronUp, Clock, Compass, Eye, EyeOff, HandCoins, Mic, PenLine, PiggyBank, Plus, RefreshCw, Target, TriangleAlert } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
-import { ActionButton, Card, InlineNotice, SectionTitle, financeStyles } from '../components/FinanceUI';
+import { ActionButton, Card, InlineNotice, SectionTitle, financeStyles, surfaceWebStyle } from '../components/FinanceUI';
 import { GradientCard, Nominal } from '../components/Money';
+import { ChartBloom, Entrance, ScrambleText } from '../components/RevealMotion';
+import { SketchDivider } from '../components/SketchFrame';
 import { CategoryIcon, categoryLook } from '../components/CategoryIcon';
 import { Donut } from '../components/Donut';
 import type { Slice } from '../components/Donut';
@@ -16,14 +18,252 @@ import { PieChart } from '../components/PieChart';
 import { WalletBadge } from '../components/WalletNote';
 import { resolveProvider } from '../constants/theme';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
+import type { ThemeColors } from '../context/ThemeContext';
 import { dashboardTourKey, useTour } from '../context/TourContext';
 import { fonts, radius, size } from '../constants/type';
 import { pickWebReceiptImage } from '../lib/capture';
 import { fetchAllTransactions, fetchTransactions, fetchWallets, getCachedAllTransactions, getCachedTransactions, getCachedWallets } from '../lib/financeData';
+import { useCustomCategoryVersion } from '../lib/customCategoryRegistry';
+import { fetchTransferFees, fetchBudgets, fetchDebts } from '../lib/toolsData';
 import type { FetchOptions, Transaction, TransactionKind, Wallet } from '../lib/financeData';
+import { buildSmartAlerts } from '../lib/uxHelpers';
+import type { SmartAlert } from '../lib/uxHelpers';
 import { WALLET_KIND_LABELS, summarizeWallets } from '../lib/walletSummary';
+import type { WalletLocationItem } from '../lib/walletSummary';
 import type { HomeStackParamList } from '../navigation/MainTabNavigator';
+
+const WalletPieLegend = memo(function WalletPieLegend({
+  segments,
+  selectedSegment,
+  selectedColor,
+  showAmounts,
+  positiveTotal,
+  formatNumber,
+  hidden,
+  colors,
+}: {
+  segments: readonly WalletLocationItem<Wallet>[];
+  selectedSegment: WalletLocationItem<Wallet> | null;
+  selectedColor: string | null;
+  showAmounts: boolean;
+  positiveTotal: number;
+  formatNumber: (amount: number) => string;
+  hidden: string;
+  colors: ThemeColors;
+}) {
+  const nativeDriver = Platform.OS !== 'web';
+  const revealAnim = useRef(new Animated.Value(0)).current;
+  const switchAnim = useRef(new Animated.Value(1)).current;
+  const lastRef = useRef<{ item: WalletLocationItem<Wallet>; color: string } | null>(null);
+  if (selectedSegment && selectedColor) {
+    lastRef.current = { item: selectedSegment, color: selectedColor };
+  }
+  const activeId = selectedSegment?.wallet.id ?? null;
+
+  useEffect(() => {
+    if (selectedSegment) {
+      Animated.spring(revealAnim, {
+        toValue: 1,
+        damping: 18,
+        stiffness: 240,
+        useNativeDriver: nativeDriver,
+      }).start();
+    } else {
+      Animated.timing(revealAnim, {
+        toValue: 0,
+        duration: 190,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: nativeDriver,
+      }).start();
+    }
+  }, [Boolean(selectedSegment), revealAnim, nativeDriver]);
+
+  useEffect(() => {
+    if (!activeId) return;
+    switchAnim.setValue(0);
+    Animated.timing(switchAnim, {
+      toValue: 1,
+      duration: 150,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: nativeDriver,
+    }).start();
+  }, [activeId, switchAnim, nativeDriver]);
+
+  const shown = selectedSegment && selectedColor
+    ? { item: selectedSegment, color: selectedColor }
+    : lastRef.current;
+
+  return (
+    <View style={styles.walletLegendStage}>
+      <Animated.View
+        pointerEvents={selectedSegment ? 'none' : 'auto'}
+        style={[
+          styles.walletLegend,
+          {
+            opacity: revealAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 0.06] }),
+            transform: [{ scale: revealAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 0.97] }) }],
+          },
+        ]}
+      >
+        {segments.slice(0, 3).map((seg) => (
+          <View key={seg.wallet.id} style={styles.walletLegendRow}>
+            <View style={[styles.walletLegendDot, { backgroundColor: walletColor(seg.colorIndex) }]} />
+            <Text numberOfLines={1} style={[styles.walletLegendLabel, { color: colors.textSecondary }]}>
+              {seg.wallet.name}
+            </Text>
+            <Text numberOfLines={1} style={[styles.walletLegendVal, { color: colors.textPrimary }]}>
+              {showAmounts ? `Rp${formatNumber(Math.abs(seg.balance))}` : `Rp${hidden}`}
+            </Text>
+            {showAmounts && positiveTotal > 0 && (
+              <Text style={[styles.walletLegendPct, { color: colors.textMuted }]}>{seg.share}%</Text>
+            )}
+          </View>
+        ))}
+        <Text numberOfLines={1} style={[styles.pieHint, { color: colors.textMuted }]}>
+          Tahan & geser warna diagram
+        </Text>
+      </Animated.View>
+
+      {shown && (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.spotlightOverlay,
+            {
+              opacity: revealAnim,
+              transform: [
+                { translateY: revealAnim.interpolate({ inputRange: [0, 1], outputRange: [6, 0] }) },
+                { scale: revealAnim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) },
+              ],
+            },
+          ]}
+        >
+          <View style={[styles.spotlightBox, { backgroundColor: colors.bgInput, borderColor: shown.color }]}>
+            <Animated.View
+              style={[
+                styles.spotlightInner,
+                {
+                  opacity: switchAnim.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1] }),
+                  transform: [{ translateY: switchAnim.interpolate({ inputRange: [0, 1], outputRange: [4, 0] }) }],
+                },
+              ]}
+            >
+              <View style={styles.spotlightHead}>
+                <View style={[styles.walletLegendDot, { backgroundColor: shown.color }]} />
+                <WalletBadge
+                  type={shown.item.wallet.type}
+                  color={shown.color}
+                  providerCode={shown.item.wallet.provider_code}
+                  walletName={shown.item.wallet.name}
+                  size={24}
+                />
+                <Text numberOfLines={1} style={[styles.spotlightName, { color: colors.textPrimary }]}>
+                  {shown.item.wallet.name}
+                </Text>
+              </View>
+              <View style={styles.spotlightMeta}>
+                <Text numberOfLines={1} style={[styles.spotlightVal, { color: colors.textPrimary }]}>
+                  {showAmounts ? `Rp${formatNumber(shown.item.balance)}` : `Rp${hidden}`}
+                </Text>
+                <View style={[styles.sharePill, { backgroundColor: colors.bgCard }]}>
+                  <Text style={[styles.sharePillText, { color: shown.color }]}>
+                    {shown.item.share}% · {WALLET_KIND_LABELS[shown.item.wallet.type] ?? 'Dompet'}
+                  </Text>
+                </View>
+              </View>
+              <Text numberOfLines={1} style={[styles.pieHint, { color: colors.textMuted }]}>
+                Geser untuk lihat dompet lain
+              </Text>
+            </Animated.View>
+          </View>
+        </Animated.View>
+      )}
+    </View>
+  );
+});
+
+const CompactWalletRow = memo(function CompactWalletRow({
+  wallet,
+  kindText,
+  amountText,
+  shareText,
+  bal,
+  segColor,
+  hasTopBorder,
+  highlighted,
+  colors,
+  onPress,
+}: {
+  wallet: Wallet;
+  kindText: string;
+  amountText: string;
+  shareText: string;
+  bal: number;
+  segColor: string;
+  hasTopBorder: boolean;
+  highlighted: boolean;
+  colors: ThemeColors;
+  onPress: () => void;
+}) {
+  const nativeDriver = Platform.OS !== 'web';
+  const highlightAnim = useRef(new Animated.Value(highlighted ? 1 : 0)).current;
+
+  useEffect(() => {
+    Animated.timing(highlightAnim, {
+      toValue: highlighted ? 1 : 0,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: nativeDriver,
+    }).start();
+  }, [highlighted, highlightAnim, nativeDriver]);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${wallet.name}, ${kindText}, saldo ${amountText}`}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.compactWalletRow,
+        hasTopBorder && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+        pressed && { backgroundColor: colors.bgInput },
+      ]}
+    >
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.rowHighlightBg,
+          { backgroundColor: colors.accentSoft, opacity: highlightAnim },
+        ]}
+      />
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.rowAccentPill,
+          {
+            backgroundColor: segColor,
+            opacity: highlightAnim,
+            transform: [{ scaleY: highlightAnim.interpolate({ inputRange: [0, 1], outputRange: [0.4, 1] }) }],
+          },
+        ]}
+      />
+      <WalletBadge type={wallet.type} color={segColor} providerCode={wallet.provider_code} walletName={wallet.name} size={28} />
+      <View style={styles.compactWalletText}>
+        <Text numberOfLines={1} style={[styles.compactWalletName, { color: colors.textPrimary }]}>{wallet.name}</Text>
+        <Text numberOfLines={1} style={[styles.compactWalletKind, { color: colors.textSecondary }]}>{kindText}</Text>
+      </View>
+      <View style={styles.compactWalletRight}>
+        <Text numberOfLines={1} style={[styles.compactWalletAmount, { color: colors.textPrimary }]}>{amountText}</Text>
+        {!!shareText && (
+          <View style={[styles.sharePill, { backgroundColor: bal < 0 ? colors.redBg : colors.bgInput }]}>
+            <Text style={[styles.sharePillText, { color: bal < 0 ? colors.red : colors.textSecondary }]}>{shareText}</Text>
+          </View>
+        )}
+      </View>
+    </Pressable>
+  );
+});
 
 type Props = NativeStackScreenProps<HomeStackParamList, 'HomeMain'>;
 const dayFormat = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -38,17 +278,23 @@ interface HomeData {
   month: Record<TransactionKind, number>;
   /** This month's spending per category name. */
   spending: Record<string, number>;
+  alerts: SmartAlert[];
 }
 
 async function fetchMonthTotal(userId: string, options?: FetchOptions): Promise<Pick<HomeData, 'month' | 'spending'>> {
   const now = new Date();
-  const rows = await fetchAllTransactions(userId, {
+  const range = {
     from: new Date(now.getFullYear(), now.getMonth(), 1),
     to: new Date(now.getFullYear(), now.getMonth() + 1, 1),
-  }, options);
+  };
+  const [rows, fees] = await Promise.all([
+    fetchAllTransactions(userId, range, options),
+    // Transfer admin fees count as spending; never let them block the summary.
+    fetchTransferFees(userId, range).catch(() => [] as Transaction[]),
+  ]);
   const month = { income: 0, expense: 0 };
   const spending: Record<string, number> = {};
-  for (const row of rows) {
+  for (const row of [...rows, ...fees]) {
     const type = row.categories?.type;
     if (!type || !Number.isFinite(row.amount)) continue;
     month[type] += row.amount;
@@ -75,7 +321,7 @@ function buildInitialHomeData(userId?: string): HomeData | null {
     month[type] += row.amount;
     if (type === 'expense') spending[row.categories!.name] = (spending[row.categories!.name] ?? 0) + row.amount;
   }
-  return { wallets: wallets.filter((w) => !w.archived_at), allWallets: wallets, month, spending, recent: recent.rows };
+  return { wallets: wallets.filter((w) => !w.archived_at), allWallets: wallets, month, spending, recent: recent.rows, alerts: [] };
 }
 
 function greeting(date: Date) {
@@ -86,6 +332,8 @@ function greeting(date: Date) {
 export default function HomeScreen({ navigation, route }: Props) {
   const { user, profile } = useAuth();
   const { colors, formatNumber } = useTheme();
+  const { language, locale, t } = useLanguage();
+  useCustomCategoryVersion();
   const { stepIndex, startTour, registerTarget, registerScroller } = useTour();
   const userId = user?.id;
   const [data, setData] = useState<HomeData | null>(() => buildInitialHomeData(userId));
@@ -94,6 +342,9 @@ export default function HomeScreen({ navigation, route }: Props) {
   const [reload, setReload] = useState(0);
   const [showAmounts, setShowAmounts] = useState(true);
   const [showAllWallets, setShowAllWallets] = useState(false);
+  const [selectedWalletIdx, setSelectedWalletIdx] = useState<number | null>(null);
+  const [scrubbingPie, setScrubbingPie] = useState(false);
+  const [revealNonce, setRevealNonce] = useState(0);
   const checkedTourFor = useRef<string | null>(null);
   const forceRefreshRef = useRef(false);
   const hasDataRef = useRef(Boolean(data));
@@ -114,9 +365,12 @@ export default function HomeScreen({ navigation, route }: Props) {
       fetchWallets(userId, signal, { force }),
       fetchMonthTotal(userId, { force }),
       fetchTransactions(userId, {}, 6, null, { force }),
-    ]).then(([wallets, month, recent]) => {
+      fetchBudgets(userId).catch(() => []),
+      fetchDebts(userId).catch(() => []),
+    ]).then(([wallets, month, recent, budgets, debts]) => {
       if (signal.aborted) return;
-      setData({ wallets: wallets.filter((wallet) => !wallet.archived_at), allWallets: wallets, ...month, recent: recent.rows });
+      const alerts = buildSmartAlerts({ budgets, spending: month.spending, debts, nowMs: Date.now() });
+      setData({ wallets: wallets.filter((wallet) => !wallet.archived_at), allWallets: wallets, ...month, recent: recent.rows, alerts });
     }).catch(() => {
       if (!signal.aborted) setError('Ringkasan belum bisa diperbarui. Periksa koneksi lalu coba lagi.');
     }).finally(() => {
@@ -158,10 +412,18 @@ export default function HomeScreen({ navigation, route }: Props) {
 
   const refresh = () => {
     forceRefreshRef.current = true;
+    setRevealNonce((n) => n + 1);
     setReload((version) => version + 1);
+  };
+  const toggleShowAmounts = () => {
+    setShowAmounts((prev) => {
+      if (!prev) setRevealNonce((n) => n + 1);
+      return !prev;
+    });
   };
   const hidden = '••••••';
   const show = (amount: number) => showAmounts ? formatNumber(Math.abs(amount)) : hidden;
+  const revealKey = `${userId ?? 'anon'}-${revealNonce}`;
   const walletSummary = useMemo(() => (data ? summarizeWallets(data.allWallets) : null), [data]);
   const total = walletSummary?.total ?? 0;
   const name = profile?.name || user?.displayName || '';
@@ -177,96 +439,232 @@ export default function HomeScreen({ navigation, route }: Props) {
   };
   const now = new Date();
 
+  const localizedDay = useMemo(() => new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'short' }), [locale]);
+  const localizedMonth = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short' }), [locale]);
+  const localizedShortDate = useMemo(() => new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }), [locale]);
+
   const header = (
-    <View style={styles.top}>
-      <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-        <Text style={[styles.avatarText, { color: colors.accent }]}>{(firstName || user?.email || 'U').slice(0, 1).toUpperCase()}</Text>
-      </View>
-      <View style={styles.hello}>
-        <Text style={[styles.greet, { color: colors.textSecondary }]}>{greeting(now)}{firstName ? ',' : ''}</Text>
-        <Text numberOfLines={1} style={[styles.name, { color: colors.textPrimary }]}>{firstName || dayFormat.format(now)}</Text>
-      </View>
-      {data && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Panduan fitur Beranda"
-          onPress={startTour}
-          style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed ? colors.bgInput : colors.bgCard }]}
+    <Entrance delay={0} distance={-10} duration={360} playKey={userId}>
+      <View style={styles.top}>
+        <View style={[
+          styles.avatar,
+          {
+            backgroundColor: colors.sketchInk ? (colors.noteHighlight ?? '#FCE96A') : colors.accentSoft,
+            borderColor: colors.sketchInk ? colors.ink : colors.surfaceBorder,
+            borderWidth: colors.sketchInk ? 1.75 : colors.surfaceBorderWidth >= 2 ? 2 : 0,
+          },
+        ]}
         >
-          <Compass size={19} color={colors.accent} />
-        </Pressable>
-      )}
-      {Platform.OS === 'web' && data && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={loading ? 'Memperbarui data' : 'Perbarui data'}
-          disabled={loading}
-          onPress={refresh}
-          style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed ? colors.bgInput : colors.bgCard }]}
-        >
-          <RefreshCw size={19} color={colors.textPrimary} />
-        </Pressable>
-      )}
-    </View>
+          <Text style={[styles.avatarText, { color: colors.sketchInk ? '#1F1D1A' : colors.accent, fontFamily: colors.fontDisplay }]}>{(firstName || user?.email || 'U').slice(0, 1).toUpperCase()}</Text>
+        </View>
+        <View style={styles.hello}>
+          <Text style={[styles.greet, { color: colors.textSecondary, fontFamily: colors.fontMedium }]}>{language === 'id' ? `${greeting(now)}${firstName ? ',' : ''}` : t('home_greetingFallback')}</Text>
+          <Text numberOfLines={1} style={[styles.name, { color: colors.textPrimary, fontFamily: colors.fontDisplay }]}>{firstName ? (language === 'id' ? firstName : t('home_greeting', { name: firstName })) : localizedDay.format(now)}</Text>
+        </View>
+        {data && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Panduan fitur Beranda"
+            hitSlop={4}
+            onPress={startTour}
+            style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed ? colors.bgInput : colors.bgCard, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}
+          >
+            <Compass size={17} color={colors.accent} />
+          </Pressable>
+        )}
+        {Platform.OS === 'web' && data && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={loading ? 'Memperbarui data' : 'Perbarui data'}
+            hitSlop={4}
+            disabled={loading}
+            onPress={refresh}
+            style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed ? colors.bgInput : colors.bgCard, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}
+          >
+            <RefreshCw size={17} color={colors.textPrimary} />
+          </Pressable>
+        )}
+      </View>
+    </Entrance>
   );
 
   const balance = data && (
-    <GradientCard>
-      <View style={styles.balanceHead}>
-        <Text style={[styles.balanceLabel, { color: colors.noteSoft }]}>Total saldo · {data.wallets.length} dompet</Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={showAmounts ? 'Sembunyikan nominal' : 'Tampilkan nominal'}
-          onPress={() => setShowAmounts(!showAmounts)}
-          hitSlop={10}
-          style={styles.eye}
-        >
-          {showAmounts ? <Eye size={18} color={colors.noteInk} /> : <EyeOff size={18} color={colors.noteInk} />}
-        </Pressable>
-      </View>
-      <Nominal
-        value={showAmounts ? formatNumber(Math.abs(total)) : hidden}
-        sign={total < 0 ? '−' : undefined}
-        color={colors.noteInk}
-        label={showAmounts ? `Total saldo ${total < 0 ? 'minus ' : ''}${formatNumber(Math.abs(total))} rupiah` : 'Total saldo disembunyikan'}
-      />
-      <View style={styles.flow}>
-        {flowCell(ArrowDownLeft, `Masuk ${monthFormat.format(now)}`, `+${show(data.month.income)}`)}
-        {flowCell(ArrowUpRight, `Keluar ${monthFormat.format(now)}`, `−${show(data.month.expense)}`)}
-      </View>
-    </GradientCard>
+    <Entrance delay={60} distance={20} scaleFrom={0.96} duration={460} playKey={userId}>
+      <GradientCard waveKey={revealKey}>
+        <View style={styles.balanceHead}>
+          <Text style={[styles.balanceLabel, { color: colors.noteSoft, fontFamily: colors.fontSemibold }]}>{t('home_totalBalance')} · {data.wallets.length}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={showAmounts ? 'Sembunyikan nominal' : 'Tampilkan nominal'}
+            onPress={toggleShowAmounts}
+            hitSlop={10}
+            style={[
+              styles.eye,
+              {
+                backgroundColor: colors.noteTileBg,
+                borderColor: colors.noteTileBorder,
+                borderWidth: colors.sketchInk ? 1.4 : 0,
+              },
+            ]}
+          >
+            {showAmounts ? <Eye size={18} color={colors.noteInk} /> : <EyeOff size={18} color={colors.noteInk} />}
+          </Pressable>
+        </View>
+        <Nominal
+          value={showAmounts ? formatNumber(Math.abs(total)) : hidden}
+          sign={total < 0 ? '−' : undefined}
+          color={colors.noteInk}
+          highlight
+          scramble={showAmounts}
+          scrambleKey={`${revealKey}-${total}`}
+          scrambleDelay={140}
+          scrambleDuration={900}
+          label={showAmounts ? `${t('home_totalBalance')} ${total < 0 ? 'minus ' : ''}${formatNumber(Math.abs(total))}` : t('home_totalBalance')}
+        />
+        {colors.sketchInk && <SketchDivider color={colors.border} />}
+        <View style={styles.flow}>
+          {flowCell(ArrowDownLeft, `${t('home_in')} · ${localizedMonth.format(now)}`, `+${show(data.month.income)}`)}
+          {flowCell(ArrowUpRight, `${t('home_out')} · ${localizedMonth.format(now)}`, `−${show(data.month.expense)}`)}
+        </View>
+      </GradientCard>
+    </Entrance>
   );
 
   function flowCell(Icon: LucideIcon, label: string, value: string) {
     return (
-      <View style={styles.flowCell}>
-        <View style={styles.flowIcon}><Icon size={16} color={colors.noteInk} strokeWidth={2.4} /></View>
+      <View
+        style={[
+          styles.flowCell,
+          {
+            backgroundColor: colors.noteTileBg,
+            borderColor: colors.noteTileBorder,
+            borderWidth: colors.sketchInk ? 1.25 : 0,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.flowIcon,
+            {
+              backgroundColor: colors.sketchInk ? (colors.noteHighlight ?? '#FCE96A') : 'rgba(255,255,255,0.2)',
+              borderColor: colors.sketchInk ? colors.ink : 'transparent',
+              borderWidth: colors.sketchInk ? 1.2 : 0,
+            },
+          ]}
+        >
+          <Icon size={16} color={colors.sketchInk ? '#1F1D1A' : colors.noteInk} strokeWidth={2.4} />
+        </View>
         <View style={styles.flowText}>
-          <Text numberOfLines={1} style={[styles.flowLabel, { color: colors.noteSoft }]}>{label}</Text>
-          <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.flowValue, { color: colors.noteInk }]}>{value}</Text>
+          <Text numberOfLines={1} style={[styles.flowLabel, { color: colors.noteSoft, fontFamily: colors.fontMedium }]}>{label}</Text>
+          <ScrambleText
+            text={value}
+            active={showAmounts}
+            triggerKey={`${revealKey}-${label}-${value}`}
+            delay={240}
+            duration={680}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            style={[styles.flowValue, { color: colors.noteInk, fontFamily: colors.fontBold }]}
+          />
         </View>
       </View>
     );
   }
 
-  const quick = (mode: 'voice' | 'receipt', Icon: LucideIcon, title: string, hint: string, gradient: readonly [string, string]) => (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      accessibilityHint={hint}
-      onPress={() => void capture(mode)}
-      style={({ pressed }) => [styles.quickWrap, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}
-    >
-      <Card style={styles.quick}>
-        <LinearGradient colors={gradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.quickIcon}>
-          <Icon size={22} color="#FFFFFF" strokeWidth={2.2} />
-        </LinearGradient>
-        <View style={styles.quickText}>
-          <Text style={[styles.quickTitle, { color: colors.textPrimary }]}>{title}</Text>
-          <Text numberOfLines={1} style={[styles.quickHint, { color: colors.textSecondary }]}>{hint}</Text>
-        </View>
-      </Card>
-    </Pressable>
+  const quick = (mode: 'voice' | 'receipt', Icon: LucideIcon, title: string, hint: string, gradient: readonly [string, string], entranceDelay: number) => (
+    <Entrance delay={entranceDelay} distance={16} scaleFrom={0.95} duration={400} style={styles.quickWrap} playKey={userId}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        accessibilityHint={hint}
+        onPress={() => void capture(mode)}
+        style={({ pressed }) => [styles.quickWrap, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}
+      >
+        <Card style={styles.quick}>
+          <LinearGradient colors={gradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.quickIcon}>
+            <Icon size={19} color="#FFFFFF" strokeWidth={2.2} />
+          </LinearGradient>
+          <View style={styles.quickText}>
+            <Text style={[styles.quickTitle, { color: colors.textPrimary }]}>{title}</Text>
+            <Text numberOfLines={1} style={[styles.quickHint, { color: colors.textSecondary }]}>{hint}</Text>
+          </View>
+        </Card>
+      </Pressable>
+    </Entrance>
+  );
+
+  const toolShortcuts = [
+    { Icon: ArrowLeftRight, label: t('home_toolTransfer'), route: 'Transfer' },
+    { Icon: Target, label: t('home_toolBudgets'), route: 'Budgets' },
+    { Icon: PiggyBank, label: t('home_toolGoals'), route: 'Goals' },
+    { Icon: HandCoins, label: t('home_toolDebts'), route: 'Debts' },
+  ] as const;
+
+  const sketchTints = ['#FFFFFF', colors.noteHighlight ?? '#FCE96A', '#DBEAFE', '#FBCFE8'] as const;
+
+  const tools = (
+    <Entrance delay={260} distance={14} duration={380} playKey={userId}>
+      <View style={styles.toolsRow}>
+        {toolShortcuts.map(({ Icon, label, route }, idx) => {
+          if (colors.sketchInk) {
+            const circleBg = sketchTints[idx % sketchTints.length];
+            return (
+              <Pressable
+                key={route}
+                accessibilityRole="button"
+                accessibilityLabel={label}
+                onPress={() => navigation.navigate(route)}
+                style={({ pressed }) => [
+                  styles.toolBubbleWrap,
+                  { transform: [{ scale: pressed ? 0.94 : 1 }] },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.toolCircle,
+                    {
+                      backgroundColor: circleBg,
+                      borderColor: colors.ink,
+                      borderWidth: 1.65,
+                    },
+                    surfaceWebStyle(colors),
+                  ]}
+                >
+                  <Icon size={18} color="#1F1D1A" strokeWidth={2.1} />
+                </View>
+                <Text numberOfLines={1} style={[styles.toolLabel, { color: colors.textPrimary, fontFamily: colors.fontSemibold }]}>{label}</Text>
+              </Pressable>
+            );
+          }
+
+          return (
+            <Pressable
+              key={route}
+              accessibilityRole="button"
+              accessibilityLabel={label}
+              onPress={() => navigation.navigate(route)}
+              style={({ pressed }) => [
+                styles.tool,
+                {
+                  backgroundColor: pressed ? colors.bgInput : colors.bgCard,
+                  borderRadius: colors.cardRadius - 2,
+                  borderColor: colors.surfaceBorder,
+                  borderWidth: colors.surfaceBorderWidth,
+                  borderStyle: colors.surfaceBorderStyle,
+                  shadowColor: colors.shadow,
+                  shadowOpacity: colors.dark || colors.hardShadow ? 0 : 0.05,
+                  elevation: colors.hardShadow ? 0 : 1,
+                },
+                surfaceWebStyle(colors),
+              ]}
+            >
+              <View style={[styles.toolIcon, { backgroundColor: colors.accentSoft }]}><Icon size={17} color={colors.accent} strokeWidth={2.2} /></View>
+              <Text numberOfLines={1} style={[styles.toolLabel, { color: colors.textPrimary, fontFamily: colors.fontSemibold }]}>{label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </Entrance>
   );
 
   const slices: Slice[] = useMemo(() => {
@@ -278,22 +676,33 @@ export default function HomeScreen({ navigation, route }: Props) {
   }, [data]);
 
   const spending = data && data.month.expense > 0 && (
-    <View style={styles.section}>
-      <SectionTitle title={`Pengeluaran ${monthFormat.format(now)}`} action="Laporan" onAction={() => navigation.getParent()?.navigate('Laporan')} />
-      <Card style={styles.spendCard}>
-        <Donut slices={slices} center={showAmounts ? compact(data.month.expense) : '••••'} caption="Total keluar" />
-        <View style={styles.legend}>
-          {slices.map((slice) => (
-            <View key={slice.label} style={styles.legendRow} accessible accessibilityLabel={`${slice.label} ${Math.round((slice.value / data.month.expense) * 100)} persen`}>
-              <View style={[styles.legendDot, { backgroundColor: slice.color }]} />
-              <Text numberOfLines={1} style={[styles.legendLabel, { color: colors.textSecondary }]}>{slice.label}</Text>
-              <Text style={[styles.legendValue, { color: colors.textPrimary }]}>{Math.round((slice.value / data.month.expense) * 100)}%</Text>
-            </View>
-          ))}
-        </View>
-      </Card>
-    </View>
+    <Entrance delay={400} distance={18} duration={440} playKey={userId}>
+      <View style={styles.section}>
+        <SectionTitle title={`${t('common_expense')} · ${localizedMonth.format(now)}`} action={t('tab_report')} onAction={() => navigation.getParent()?.navigate('Laporan')} />
+        <Card style={styles.spendCard}>
+          <ChartBloom delay={460} duration={540} playKey={userId}>
+            <Donut slices={slices} center={showAmounts ? compact(data.month.expense) : '••••'} caption="Total keluar" />
+          </ChartBloom>
+          <View style={styles.legend}>
+            {slices.map((slice) => (
+              <View key={slice.label} style={styles.legendRow} accessible accessibilityLabel={`${slice.label} ${Math.round((slice.value / data.month.expense) * 100)} persen`}>
+                <View style={[styles.legendDot, { backgroundColor: slice.color }]} />
+                <Text numberOfLines={1} style={[styles.legendLabel, { color: colors.textSecondary }]}>{slice.label}</Text>
+                <Text style={[styles.legendValue, { color: colors.textPrimary }]}>{Math.round((slice.value / data.month.expense) * 100)}%</Text>
+              </View>
+            ))}
+          </View>
+        </Card>
+      </View>
+    </Entrance>
   );
+
+  const activeWalletIdx = selectedWalletIdx !== null && walletSummary && selectedWalletIdx < walletSummary.segments.length
+    ? selectedWalletIdx
+    : null;
+  const selectedSegment = activeWalletIdx !== null && walletSummary
+    ? walletSummary.segments[activeWalletIdx]
+    : null;
 
   const visibleWallets = useMemo(
     () => (walletSummary ? (showAllWallets ? walletSummary.items : walletSummary.items.slice(0, 4)) : []),
@@ -312,54 +721,42 @@ export default function HomeScreen({ navigation, route }: Props) {
     [walletSummary],
   );
 
+  const selectedSegmentColor = selectedSegment ? walletColor(selectedSegment.colorIndex) : null;
+
   const walletBreakdown = data && walletSummary && (
     <View style={styles.section}>
-      <SectionTitle title="Posisi saldo" action={data.wallets.length ? 'Kelola' : undefined} onAction={() => navigation.navigate('Accounts')} />
+      <SectionTitle title={t('home_walletSpread')} action={data.wallets.length ? t('home_manageWallets') : undefined} onAction={() => navigation.navigate('Accounts')} />
       {data.wallets.length ? (
         <View ref={(node) => registerTarget('wallets', node)} collapsable={false}>
-          <Card padded={false} style={styles.listCard}>
-            {walletPieSlices.length > 0 && (
-              <View style={[styles.walletPieRow, { borderBottomColor: colors.border }]}>
-                <PieChart
-                  slices={walletPieSlices}
-                  size={84}
-                  innerRadiusRatio={0.55}
-                  centerTitle={String(data.wallets.length)}
-                  centerSubtitle="dompet"
-                />
-                <View style={styles.walletLegend}>
-                  {(walletSummary.byType.length > 1
-                    ? walletSummary.byType.map((group, idx) => ({
-                      key: group.type,
-                      label: group.label,
-                      value: group.balance,
-                      share: group.share,
-                      color: walletColor(idx),
-                    }))
-                    : walletSummary.segments.slice(0, 3).map((seg) => ({
-                      key: seg.wallet.id,
-                      label: seg.wallet.name,
-                      value: seg.balance,
-                      share: seg.share,
-                      color: walletColor(seg.colorIndex),
-                    }))
-                  ).map((entry) => (
-                    <View key={entry.key} style={styles.walletLegendRow}>
-                      <View style={[styles.walletLegendDot, { backgroundColor: entry.color }]} />
-                      <Text numberOfLines={1} style={[styles.walletLegendLabel, { color: colors.textSecondary }]}>
-                        {entry.label}
-                      </Text>
-                      <Text numberOfLines={1} style={[styles.walletLegendVal, { color: colors.textPrimary }]}>
-                        {showAmounts ? `Rp${formatNumber(Math.abs(entry.value))}` : `Rp${hidden}`}
-                      </Text>
-                      {showAmounts && walletSummary.positiveTotal > 0 && (
-                        <Text style={[styles.walletLegendPct, { color: colors.textMuted }]}>{entry.share}%</Text>
-                      )}
-                    </View>
-                  ))}
+          <Entrance delay={150} distance={20} duration={440} playKey={userId}>
+            <Card padded={false} style={styles.listCard}>
+              {walletPieSlices.length > 0 && (
+                <View style={[styles.walletPieRow, { borderBottomColor: colors.border }]}>
+                  <ChartBloom delay={220} duration={520} playKey={userId}>
+                    <PieChart
+                      slices={walletPieSlices}
+                      size={94}
+                      innerRadiusRatio={0.54}
+                      interactionMode="hold"
+                      selectedIndex={activeWalletIdx}
+                      onChangeSelection={setSelectedWalletIdx}
+                      onScrubChange={setScrubbingPie}
+                      centerTitle={String(data.wallets.length)}
+                      centerSubtitle="dompet"
+                    />
+                  </ChartBloom>
+                  <WalletPieLegend
+                    segments={walletSummary.segments}
+                    selectedSegment={selectedSegment}
+                    selectedColor={selectedSegmentColor}
+                    showAmounts={showAmounts}
+                    positiveTotal={walletSummary.positiveTotal}
+                    formatNumber={formatNumber}
+                    hidden={hidden}
+                    colors={colors}
+                  />
                 </View>
-              </View>
-            )}
+              )}
 
             {visibleWallets.map(({ wallet, colorIndex, balance: bal, share }, index) => {
               const provider = resolveProvider(wallet.provider_code, wallet.name);
@@ -373,32 +770,23 @@ export default function HomeScreen({ navigation, route }: Props) {
               const shareText = showAmounts
                 ? (bal < 0 ? 'Neg' : walletSummary.positiveTotal > 0 ? `${share}%` : '')
                 : '';
+              const isHighlighted = selectedSegment?.wallet.id === wallet.id;
+              const segColor = walletColor(colorIndex);
               return (
-                <Pressable
-                  key={wallet.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${wallet.name}, ${kindText}, saldo ${amountText}`}
-                  onPress={() => navigation.navigate('Accounts')}
-                  style={({ pressed }) => [
-                    styles.compactWalletRow,
-                    (index > 0 || walletPieSlices.length > 0) && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
-                    pressed && { backgroundColor: colors.bgInput },
-                  ]}
-                >
-                  <WalletBadge type={wallet.type} color={walletColor(colorIndex)} providerCode={wallet.provider_code} walletName={wallet.name} size={28} />
-                  <View style={styles.compactWalletText}>
-                    <Text numberOfLines={1} style={[styles.compactWalletName, { color: colors.textPrimary }]}>{wallet.name}</Text>
-                    <Text numberOfLines={1} style={[styles.compactWalletKind, { color: colors.textSecondary }]}>{kindText}</Text>
-                  </View>
-                  <View style={styles.compactWalletRight}>
-                    <Text numberOfLines={1} style={[styles.compactWalletAmount, { color: colors.textPrimary }]}>{amountText}</Text>
-                    {!!shareText && (
-                      <View style={[styles.sharePill, { backgroundColor: bal < 0 ? colors.redBg : colors.bgInput }]}>
-                        <Text style={[styles.sharePillText, { color: bal < 0 ? colors.red : colors.textSecondary }]}>{shareText}</Text>
-                      </View>
-                    )}
-                  </View>
-                </Pressable>
+                <Entrance key={wallet.id} delay={210 + Math.min(index, 5) * 45} distance={10} duration={340} playKey={userId}>
+                  <CompactWalletRow
+                    wallet={wallet}
+                    kindText={kindText}
+                    amountText={amountText}
+                    shareText={shareText}
+                    bal={bal}
+                    segColor={segColor}
+                    hasTopBorder={index > 0 || walletPieSlices.length > 0}
+                    highlighted={isHighlighted}
+                    colors={colors}
+                    onPress={() => navigation.navigate('Accounts')}
+                  />
+                </Entrance>
               );
             })}
 
@@ -425,6 +813,7 @@ export default function HomeScreen({ navigation, route }: Props) {
               </Pressable>
             </View>
           </Card>
+          </Entrance>
         </View>
       ) : (
         <View ref={(node) => registerTarget('wallets', node)} collapsable={false}>
@@ -443,52 +832,92 @@ export default function HomeScreen({ navigation, route }: Props) {
   const recentItems = data ? data.recent.slice(0, 5) : [];
 
   const activity = data && (
-    <View style={styles.section}>
-      <SectionTitle title="Transaksi terbaru" action={data.recent.length ? 'Lihat semua' : undefined} onAction={() => navigation.navigate('TransactionsList')} />
-      {recentItems.length ? (
-        <Card padded={false} style={styles.listCard}>
-          {recentItems.map((item, index) => {
-            const date = item.transaction_date ? new Date(item.transaction_date) : null;
-            const type = item.categories?.type;
-            const amount = Number(item.amount);
-            const title = (showAmounts && item.notes) || item.categories?.name || 'Transaksi';
-            const meta = [item.categories?.name !== title ? item.categories?.name : null, item.accounts?.name, date && !Number.isNaN(date.getTime()) ? shortDateFormat.format(date) : null].filter(Boolean).join(' · ');
-            return (
-              <Pressable
-                key={item.id}
-                accessibilityRole="button"
-                accessibilityLabel={`${title}, ${type === 'income' ? 'pemasukan' : 'pengeluaran'} ${showAmounts ? formatNumber(amount) + ' rupiah' : 'disembunyikan'}, ${meta}. Ketuk untuk mengubah.`}
-                onPress={() => navigation.push('TransactionForm', { transactionId: item.id })}
-                style={({ pressed }) => [styles.row, index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }, pressed && { backgroundColor: colors.bgInput }]}
-              >
-                <CategoryIcon name={item.categories?.name} type={type} size={34} />
-                <View style={styles.rowText}>
-                  <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.textPrimary }]}>{title}</Text>
-                  <Text numberOfLines={1} style={[styles.rowMeta, { color: colors.textSecondary }]}>{meta}</Text>
-                </View>
-                <Text style={[styles.rowAmount, { color: type === 'income' ? colors.green : colors.red }]}>
-                  {type === 'income' ? '+' : '−'}{show(amount)}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </Card>
-      ) : (
-        <Card style={styles.empty}>
-          <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>Catat yang barusan Anda bayar</Text>
-          <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>
-            Ucapkan “makan siang 25 ribu pakai tunai”, atau foto struk belanja. UangQ mengisi formulirnya, Anda tinggal memeriksa.
-          </Text>
-          <ActionButton label="Ketik manual" variant="secondary" onPress={() => navigation.push('TransactionForm', { capture: 'manual', at: Date.now() })} icon={<PenLine size={17} color={colors.textPrimary} />} />
-        </Card>
-      )}
-    </View>
+    <Entrance delay={320} distance={18} duration={440} playKey={userId}>
+      <View style={styles.section}>
+        <SectionTitle title={t('home_recentTransactions')} action={data.recent.length ? t('common_seeAll') : undefined} onAction={() => navigation.navigate('TransactionsList')} />
+        {recentItems.length ? (
+          <Card padded={false} style={styles.listCard}>
+            {recentItems.map((item, index) => {
+              const date = item.transaction_date ? new Date(item.transaction_date) : null;
+              const type = item.categories?.type;
+              const amount = Number(item.amount);
+              const title = (showAmounts && item.notes) || item.categories?.name || 'Transaksi';
+              const meta = [item.categories?.name !== title ? item.categories?.name : null, item.accounts?.name, date && !Number.isNaN(date.getTime()) ? localizedShortDate.format(date) : null].filter(Boolean).join(' · ');
+              return (
+                <Entrance key={item.id} delay={350 + index * 40} distance={8} duration={300} playKey={userId}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`${title}, ${type === 'income' ? 'pemasukan' : 'pengeluaran'} ${showAmounts ? formatNumber(amount) + ' rupiah' : 'disembunyikan'}, ${meta}. Ketuk untuk mengubah.`}
+                    onPress={() => navigation.push('TransactionForm', { transactionId: item.id })}
+                    style={({ pressed }) => [styles.row, index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }, pressed && { backgroundColor: colors.bgInput }]}
+                  >
+                    <CategoryIcon name={item.categories?.name} type={type} size={34} />
+                    <View style={styles.rowText}>
+                      <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.textPrimary }]}>{title}</Text>
+                      <Text numberOfLines={1} style={[styles.rowMeta, { color: colors.textSecondary }]}>{meta}</Text>
+                    </View>
+                    <Text style={[styles.rowAmount, { color: type === 'income' ? colors.green : colors.red }]}>
+                      {type === 'income' ? '+' : '−'}{show(amount)}
+                    </Text>
+                  </Pressable>
+                </Entrance>
+              );
+            })}
+          </Card>
+        ) : (
+          <Card style={styles.empty}>
+            <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>Catat yang barusan Anda bayar</Text>
+            <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>
+              Ucapkan “makan siang 25 ribu pakai tunai”, atau foto struk belanja. UangQ mengisi formulirnya, Anda tinggal memeriksa.
+            </Text>
+            <ActionButton label="Ketik manual" variant="secondary" onPress={() => navigation.push('TransactionForm', { capture: 'manual', at: Date.now() })} icon={<PenLine size={17} color={colors.textPrimary} />} />
+          </Card>
+        )}
+      </View>
+    </Entrance>
+  );
+
+  const smartAlerts = data && data.alerts.length > 0 && (
+    <Entrance delay={110} distance={14} duration={380} playKey={userId}>
+      <Card padded={false} style={styles.listCard}>
+        {data.alerts.map((alert, idx) => {
+          const isDanger = alert.severity === 'danger';
+          const Icon = isDanger ? TriangleAlert : Clock;
+          const tint = isDanger ? colors.red : '#D97706';
+          const bg = isDanger ? colors.redBg : 'rgba(217, 119, 6, 0.14)';
+          return (
+            <Pressable
+              key={alert.id}
+              accessibilityRole="button"
+              onPress={() => navigation.navigate(alert.route)}
+              style={({ pressed }) => [
+                styles.alertRow,
+                idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+                pressed && { backgroundColor: colors.bgInput },
+              ]}
+            >
+              <View style={[styles.alertIcon, { backgroundColor: bg }]}>
+                <Icon size={17} color={tint} />
+              </View>
+              <View style={styles.rowText}>
+                <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{alert.title}</Text>
+                <Text numberOfLines={1} style={[styles.rowMeta, { color: colors.textSecondary, fontFamily: colors.fontBody }]}>{alert.subtitle}</Text>
+              </View>
+              <ChevronRight size={17} color={colors.textMuted} />
+            </Pressable>
+          );
+        })}
+      </Card>
+    </Entrance>
   );
 
   return (
-    <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgPrimary }]}>
+    <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
       <ScrollView
         ref={scrollRef}
+        scrollEnabled={!scrubbingPie}
+        showsVerticalScrollIndicator={false}
+        showsHorizontalScrollIndicator={false}
         contentContainerStyle={[styles.content, stepIndex !== null && styles.tourPadding]}
         refreshControl={<RefreshControl refreshing={loading && !!data} onRefresh={refresh} tintColor={colors.accent} colors={[colors.accent]} />}
       >
@@ -502,6 +931,7 @@ export default function HomeScreen({ navigation, route }: Props) {
             <View ref={(node) => registerTarget('balance', node)} collapsable={false}>
               {balance}
             </View>
+            {smartAlerts}
             <View
               onLayout={(event) => { sectionY.current.wallets = event.nativeEvent.layout.y; }}
             >
@@ -513,9 +943,10 @@ export default function HomeScreen({ navigation, route }: Props) {
               style={styles.quickRow}
               onLayout={(event) => { sectionY.current.quick = event.nativeEvent.layout.y; }}
             >
-              {quick('voice', Mic, 'Rekam suara', 'Ucapkan saja', [colors.gradient[0], colors.gradient[2]])}
-              {quick('receipt', Camera, 'Foto struk', 'Dari nota belanja', ['#047857', '#0F766E'])}
+              {quick('voice', Mic, t('capture_voice'), t('tab_record'), [colors.gradient[0], colors.gradient[2]], 230)}
+              {quick('receipt', Camera, t('capture_receipt'), t('tab_record'), ['#047857', '#0F766E'], 290)}
             </View>
+            {tools}
             {activity}
             {spending}
           </>
@@ -535,63 +966,82 @@ function compact(amount: number) {
 }
 
 const styles = StyleSheet.create({
-  content: { width: '100%', alignSelf: 'center', paddingHorizontal: 18, paddingTop: 10, paddingBottom: 32, gap: 20 },
+  content: { width: '100%', alignSelf: 'center', paddingHorizontal: 14, paddingTop: 8, paddingBottom: 24, gap: 14 },
   tourPadding: { paddingBottom: 320 },
-  top: { flexDirection: 'row', gap: 12, alignItems: 'center' },
-  avatar: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { fontFamily: fonts.display, fontSize: 18 },
+  top: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  avatar: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontFamily: fonts.display, fontSize: 16 },
   hello: { flex: 1, minWidth: 0 },
-  greet: { fontFamily: fonts.medium, fontSize: size.small },
-  name: { fontFamily: fonts.display, fontSize: 21, letterSpacing: -0.4 },
-  iconButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-  loading: { minHeight: 240, alignItems: 'center', justifyContent: 'center' },
+  greet: { fontFamily: fonts.medium, fontSize: 12 },
+  name: { fontFamily: fonts.display, fontSize: 18.5, letterSpacing: -0.4 },
+  iconButton: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  loading: { minHeight: 200, alignItems: 'center', justifyContent: 'center' },
   balanceHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  balanceLabel: { fontFamily: fonts.semibold, fontSize: size.small },
-  eye: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
-  flow: { flexDirection: 'row', gap: 10, marginTop: 14 },
-  flowCell: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.14)', minWidth: 0 },
-  flowIcon: { width: 30, height: 30, borderRadius: 15, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
+  balanceLabel: { fontFamily: fonts.semibold, fontSize: 12.5 },
+  eye: { width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
+  flow: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  flowCell: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7, padding: 8, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.14)', minWidth: 0 },
+  flowIcon: { width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
   flowText: { flex: 1, minWidth: 0 },
-  flowLabel: { fontFamily: fonts.medium, fontSize: 11 },
-  flowValue: { fontFamily: fonts.bold, fontSize: 14.5, fontVariant: ['tabular-nums'] },
-  quickRow: { flexDirection: 'row', gap: 12 },
+  flowLabel: { fontFamily: fonts.medium, fontSize: 10.5 },
+  flowValue: { fontFamily: fonts.bold, fontSize: 13.5, fontVariant: ['tabular-nums'] },
+  quickRow: { flexDirection: 'row', gap: 10 },
+  toolsRow: { flexDirection: 'row', gap: 8 },
+  tool: { flex: 1, alignItems: 'center', gap: 5, paddingVertical: 9, borderRadius: 16, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 1 },
+  toolBubbleWrap: { flex: 1, alignItems: 'center', gap: 5, paddingVertical: 2 },
+  toolCircle: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  toolIcon: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  toolLabel: { fontFamily: fonts.semibold, fontSize: 11 },
   quickWrap: { flex: 1 },
-  quick: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
-  quickIcon: { width: 44, height: 44, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  quick: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10 },
+  quickIcon: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   quickText: { flex: 1, minWidth: 0 },
-  quickTitle: { fontFamily: fonts.bold, fontSize: 14.5 },
-  quickHint: { fontFamily: fonts.regular, fontSize: 11.5 },
-  section: { gap: 10 },
+  quickTitle: { fontFamily: fonts.bold, fontSize: 13.5 },
+  quickHint: { fontFamily: fonts.regular, fontSize: 11 },
+  section: { gap: 8 },
   listCard: { overflow: 'hidden' },
-  spendCard: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  legend: { flex: 1, gap: 9, minWidth: 0 },
-  legendRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  legendDot: { width: 10, height: 10, borderRadius: 5 },
-  legendLabel: { flex: 1, fontFamily: fonts.medium, fontSize: 13 },
-  legendValue: { fontFamily: fonts.bold, fontSize: 13, fontVariant: ['tabular-nums'] },
-  walletPieRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
-  walletLegend: { flex: 1, gap: 5, minWidth: 0 },
+  spendCard: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  legend: { flex: 1, gap: 7, minWidth: 0 },
+  legendRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  legendDot: { width: 9, height: 9, borderRadius: 4.5 },
+  legendLabel: { flex: 1, fontFamily: fonts.medium, fontSize: 12.5 },
+  legendValue: { fontFamily: fonts.bold, fontSize: 12.5, fontVariant: ['tabular-nums'] },
+  walletPieRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  walletLegendStage: { flex: 1, minWidth: 0, minHeight: 76, justifyContent: 'center', position: 'relative' },
+  walletLegend: { flex: 1, gap: 4, minWidth: 0, justifyContent: 'center' },
   walletLegendRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   walletLegendDot: { width: 8, height: 8, borderRadius: 4 },
   walletLegendLabel: { flex: 1, fontFamily: fonts.medium, fontSize: 12 },
   walletLegendVal: { fontFamily: fonts.bold, fontSize: 12, fontVariant: ['tabular-nums'] },
-  walletLegendPct: { fontFamily: fonts.semibold, fontSize: 11, fontVariant: ['tabular-nums'], minWidth: 28, textAlign: 'right' },
-  compactWalletRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 7, minHeight: 44 },
+  walletLegendPct: { fontFamily: fonts.semibold, fontSize: 11, fontVariant: ['tabular-nums'], minWidth: 26, textAlign: 'right' },
+  spotlightOverlay: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'center' },
+  spotlightBox: { borderRadius: 10, borderWidth: 1.5, paddingHorizontal: 9, paddingVertical: 6 },
+  spotlightInner: { gap: 3 },
+  spotlightHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  spotlightName: { flex: 1, fontFamily: fonts.bold, fontSize: 12.5 },
+  spotlightMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  spotlightVal: { fontFamily: fonts.display, fontSize: 14, fontVariant: ['tabular-nums'] },
+  pieHint: { fontFamily: fonts.medium, fontSize: 10, marginTop: 1 },
+  compactWalletRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, paddingVertical: 6, minHeight: 42, position: 'relative', overflow: 'hidden' },
+  rowHighlightBg: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  rowAccentPill: { position: 'absolute', left: 0, top: 6, bottom: 6, width: 3.5, borderTopRightRadius: 4, borderBottomRightRadius: 4 },
   compactWalletText: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 6 },
-  compactWalletName: { fontFamily: fonts.semibold, fontSize: 13, flexShrink: 1 },
+  compactWalletName: { fontFamily: fonts.semibold, fontSize: 12.5, flexShrink: 1 },
   compactWalletKind: { fontFamily: fonts.regular, fontSize: 11 },
   compactWalletRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  compactWalletAmount: { fontFamily: fonts.bold, fontSize: 13, fontVariant: ['tabular-nums'] },
+  compactWalletAmount: { fontFamily: fonts.bold, fontSize: 12.5, fontVariant: ['tabular-nums'] },
   sharePill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.chip },
   sharePillText: { fontFamily: fonts.bold, fontSize: 10.5, fontVariant: ['tabular-nums'] },
-  walletFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', borderTopWidth: StyleSheet.hairlineWidth, minHeight: 40 },
-  footerAction: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, minHeight: 40 },
-  footerActionText: { fontFamily: fonts.semibold, fontSize: 12.5 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, minHeight: 50, paddingVertical: 8 },
+  walletFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', borderTopWidth: StyleSheet.hairlineWidth, minHeight: 36 },
+  footerAction: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, minHeight: 36 },
+  footerActionText: { fontFamily: fonts.semibold, fontSize: 12 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, minHeight: 46, paddingVertical: 7 },
   rowText: { flex: 1, minWidth: 0, gap: 1 },
-  rowTitle: { fontFamily: fonts.semibold, fontSize: 13.5 },
-  rowMeta: { fontFamily: fonts.regular, fontSize: 11.5 },
-  rowAmount: { fontFamily: fonts.bold, fontSize: 13.5, fontVariant: ['tabular-nums'] },
-  empty: { gap: 10 },
-  emptyTitle: { fontFamily: fonts.bold, fontSize: 17, letterSpacing: -0.2 },
+  rowTitle: { fontFamily: fonts.semibold, fontSize: 13 },
+  rowMeta: { fontFamily: fonts.regular, fontSize: 11 },
+  rowAmount: { fontFamily: fonts.bold, fontSize: 13, fontVariant: ['tabular-nums'] },
+  empty: { gap: 8 },
+  emptyTitle: { fontFamily: fonts.bold, fontSize: 16, letterSpacing: -0.2 },
+  alertRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, paddingVertical: 9 },
+  alertIcon: { width: 30, height: 30, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
 });
