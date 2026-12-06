@@ -3,7 +3,7 @@ import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, Tex
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { Plus, Search, X } from 'lucide-react-native';
+import { Copy, Plus, Search, X } from 'lucide-react-native';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { ActionButton, Choice, InlineNotice, ScreenHeader, financeStyles, surfaceWebStyle } from '../components/FinanceUI';
 import { ProviderLogo } from '../components/ProviderLogo';
@@ -50,13 +50,17 @@ const TransactionRow = memo(function TransactionRow({
   entry,
   index,
   onPress,
+  onDuplicate,
 }: {
   entry: DisplayRow;
   index: number;
   onPress: (id: string) => void;
+  onDuplicate: (item: Transaction) => void;
 }) {
   const { colors, formatNumber } = useTheme();
+  const { t } = useLanguage();
   const { item, title, meta, type, amount, headerLabel, dayNet, first, last } = entry;
+  const canDuplicate = Boolean(item.account_id && item.categories?.name && item.categories?.type);
   return (
     <View>
       {headerLabel !== null && (
@@ -71,23 +75,38 @@ const TransactionRow = memo(function TransactionRow({
           )}
         </View>
       )}
-      <Pressable
-        style={({ pressed }) => [styles.item, {
-          backgroundColor: pressed ? colors.bgInput : colors.bgCard,
+      <View
+        style={[styles.itemWrap, {
+          backgroundColor: colors.bgCard,
           borderTopLeftRadius: first ? radius.card : 0, borderTopRightRadius: first ? radius.card : 0,
           borderBottomLeftRadius: last ? radius.card : 0, borderBottomRightRadius: last ? radius.card : 0,
         }, !first && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }]}
-        accessibilityRole="button"
-        accessibilityLabel={`${title}, ${type === 'income' ? 'pemasukan' : 'pengeluaran'} ${formatNumber(amount)} rupiah, ${item.accounts?.name ?? ''}. Ketuk untuk mengubah atau menghapus.`}
-        onPress={() => onPress(item.id)}
       >
-        <CategoryIcon name={item.categories?.name} type={type} />
-        <View style={styles.itemDetails}>
-          <Text style={[styles.entryTitle, { color: colors.textPrimary }]} numberOfLines={1}>{title}</Text>
-          <Text style={[styles.meta, { color: colors.textSecondary }]} numberOfLines={1}>{meta}</Text>
-        </View>
-        <Text style={[styles.amount, { color: type === 'income' ? colors.green : colors.red }]}>{type === 'income' ? '+' : type === 'expense' ? '−' : ''}{formatNumber(amount)}</Text>
-      </Pressable>
+        <Pressable
+          style={({ pressed }) => [styles.item, pressed && { backgroundColor: colors.bgInput }]}
+          accessibilityRole="button"
+          accessibilityLabel={`${title}, ${type === 'income' ? 'pemasukan' : 'pengeluaran'} ${formatNumber(amount)} rupiah, ${item.accounts?.name ?? ''}. Ketuk untuk mengubah atau menghapus.`}
+          onPress={() => onPress(item.id)}
+        >
+          <CategoryIcon name={item.categories?.name} type={type} />
+          <View style={styles.itemDetails}>
+            <Text style={[styles.entryTitle, { color: colors.textPrimary }]} numberOfLines={1}>{title}</Text>
+            <Text style={[styles.meta, { color: colors.textSecondary }]} numberOfLines={1}>{meta}</Text>
+          </View>
+          <Text style={[styles.amount, { color: type === 'income' ? colors.green : colors.red }]}>{type === 'income' ? '+' : type === 'expense' ? '−' : ''}{formatNumber(amount)}</Text>
+        </Pressable>
+        {canDuplicate && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${t('tx_duplicate')}: ${title}`}
+            onPress={() => onDuplicate(item)}
+            hitSlop={8}
+            style={({ pressed }) => [styles.dupBtn, { backgroundColor: pressed ? colors.accentSoft : 'transparent' }]}
+          >
+            <Copy size={15} color={colors.textMuted} />
+          </Pressable>
+        )}
+      </View>
     </View>
   );
 });
@@ -232,10 +251,24 @@ export default function TransactionsScreen({ navigation }: Props) {
     navigation.push('TransactionForm', { transactionId: id });
   }, [navigation]);
 
+  const duplicateTransaction = useCallback((item: Transaction) => {
+    if (!item.account_id || !item.categories?.name || !item.categories?.type) return;
+    navigation.push('TransactionForm', {
+      duplicateFrom: {
+        type: item.categories.type,
+        accountId: item.account_id,
+        category: item.categories.name,
+        amount: Math.abs(Number(item.amount)),
+        notes: item.notes ?? '',
+      },
+      at: Date.now(),
+    });
+  }, [navigation]);
+
   const keyExtractor = useCallback((entry: DisplayRow) => entry.item.id, []);
   const renderRow = useCallback(({ item: entry, index }: { item: DisplayRow; index: number }) => (
-    <TransactionRow entry={entry} index={index} onPress={openTransaction} />
-  ), [openTransaction]);
+    <TransactionRow entry={entry} index={index} onPress={openTransaction} onDuplicate={duplicateTransaction} />
+  ), [openTransaction, duplicateTransaction]);
 
   const filtered = !!(account || search || kind);
   const clear = () => { setAccount(null); setKind(null); setSearchInput(''); setSearch(''); };
@@ -351,7 +384,9 @@ const styles = StyleSheet.create({
   day: { fontFamily: fonts.bold, fontSize: 14, flex: 1 },
   dayNet: { fontSize: 13, fontVariant: ['tabular-nums'] },
   dayGap: { marginTop: 18 },
-  item: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12, minHeight: 68 },
+  itemWrap: { flexDirection: 'row', alignItems: 'center', overflow: 'hidden' },
+  item: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 10, paddingVertical: 12, minHeight: 68 },
+  dupBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginRight: 8 },
   itemDetails: { gap: 2, minWidth: 0, flex: 1 },
   entryTitle: { fontSize: 15, fontFamily: fonts.semibold },
   meta: { fontSize: 12.5, fontFamily: fonts.regular },

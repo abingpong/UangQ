@@ -6,6 +6,7 @@ import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, 
 import type { RecordingOptions } from 'expo-audio';
 import { Camera, ImageUp, Keyboard, Mic, PenLine, ScanLine, Sparkles, Square } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
+import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { AI_DAILY_LIMIT, AiQuotaError, consumeAiQuota, getAiQuotaStatus } from '../lib/aiQuota';
 import type { AiQuotaStatus } from '../lib/aiQuota';
@@ -94,6 +95,7 @@ export default function QuickCapture({
   onSwitchManual,
 }: Props) {
   const { colors, formatNumber } = useTheme();
+  const { t } = useLanguage();
   const recorder = useAudioRecorder(speechPreset);
   const recorderState = useAudioRecorderState(recorder, 250);
   const [phase, setPhase] = useState<Phase>({ name: 'idle' });
@@ -474,7 +476,7 @@ export default function QuickCapture({
     <View style={styles.statusRow}>
       {localFirstAvailable && (
         <View style={[styles.quotaPill, { backgroundColor: colors.greenBg }]}>
-          <Text style={[styles.quotaText, { color: colors.green }]}>Mode lokal aktif · 0 kuota AI</Text>
+          <Text style={[styles.quotaText, { color: colors.green }]}>{t('qc_localBadge')}</Text>
         </View>
       )}
       <View
@@ -501,7 +503,7 @@ export default function QuickCapture({
             },
           ]}
         >
-          {`Cadangan AI: ${remainingQuota}/${quotaLimit}`}
+          {t('qc_aiQuota', { left: remainingQuota, limit: quotaLimit })}
         </Text>
       </View>
     </View>
@@ -551,7 +553,7 @@ export default function QuickCapture({
           </View>
         )}
         <View style={styles.recordActions}>
-          <View style={styles.flex}><ActionButton size="sm" label="Batal" variant="secondary" onPress={cancelLocalSpeech} /></View>
+          <View style={styles.flex}><ActionButton size="sm" label={t('common_cancel')} variant="secondary" onPress={cancelLocalSpeech} /></View>
           <View style={styles.flex2}>
             <ActionButton
               size="sm"
@@ -588,7 +590,7 @@ export default function QuickCapture({
         </Text>
         <Text style={[styles.hint, styles.center, { color: colors.textSecondary }]}>Sebutkan keperluan dan nominalnya, misalnya{'\n'}“bayar parkir lima ribu pakai GoPay”.</Text>
         <View style={styles.recordActions}>
-          <View style={styles.flex}><ActionButton size="sm" label="Batal" variant="secondary" onPress={() => void stopRecording(true)} /></View>
+          <View style={styles.flex}><ActionButton size="sm" label={t('common_cancel')} variant="secondary" onPress={() => void stopRecording(true)} /></View>
           <View style={styles.flex2}>
             <ActionButton size="sm" label="Selesai" onPress={() => void stopRecording()} icon={<Square size={13} color={colors.onAccent} fill={colors.onAccent} />} accessibilityHint="Berhenti merekam lalu baca isinya" />
           </View>
@@ -625,7 +627,7 @@ export default function QuickCapture({
           hitSlop={6}
           style={({ pressed }) => [styles.cancelRead, { backgroundColor: pressed ? colors.bgInput : colors.bgPrimary, borderColor: colors.border }]}
         >
-          <Text style={[styles.cancelReadText, { color: colors.textSecondary }]}>Batal</Text>
+          <Text style={[styles.cancelReadText, { color: colors.textSecondary }]}>{t('common_cancel')}</Text>
         </Pressable>
       </Card>
     );
@@ -655,20 +657,20 @@ export default function QuickCapture({
         )}
         {typing || quotaExhausted ? (
           <Card style={styles.typing}>
-            <Text style={[styles.typingTitle, { color: colors.textPrimary }]}>Tulis / dikte cepat (0 kuota AI)</Text>
+            <Text style={[styles.typingTitle, { color: colors.textPrimary }]}>{t('qc_typeQuick')}</Text>
             <Text style={[styles.hint, { color: colors.textSecondary }]}>Dibaca langsung di perangkat ini, tanpa server. Mendukung 25rb, 18k, goceng, kemarin, & nama dompet.</Text>
             <PhraseDraft onSubmit={readPhrase} categories={categories} wallets={wallets} formatNumber={formatNumber} />
           </Card>
         ) : (
           <Pressable accessibilityRole="button" onPress={() => setTyping(true)} style={styles.typeLink} hitSlop={6}>
             <Keyboard size={16} color={colors.accent} />
-            <Text style={[styles.typeLinkText, { color: colors.accent }]}>Tulis / dikte cepat (0 kuota AI)</Text>
+            <Text style={[styles.typeLinkText, { color: colors.accent }]}>{t('qc_typeQuick')}</Text>
           </Pressable>
         )}
         {onSwitchManual && (
           <ActionButton
             size="sm"
-            label="Tulis manual"
+            label={t('capture_manual')}
             variant="secondary"
             disabled={busy}
             onPress={onSwitchManual}
@@ -696,14 +698,14 @@ export default function QuickCapture({
           />
         )}
         <ActionButton
-          label="Buka kamera"
+          label={t('qc_openCamera')}
           disabled={disableReceiptPick}
           onPress={() => void pickReceipt('camera')}
           icon={<Camera size={18} color={colors.onAccent} />}
         />
         <ActionButton
           size="sm"
-          label="Upload foto dari galeri"
+          label={t('qc_uploadGallery')}
           variant="secondary"
           disabled={disableReceiptPick}
           onPress={() => void pickReceipt('library')}
@@ -712,7 +714,7 @@ export default function QuickCapture({
         {onSwitchManual && (
           <ActionButton
             size="sm"
-            label="Tulis manual"
+            label={t('capture_manual')}
             variant="secondary"
             disabled={busy}
             onPress={onSwitchManual}
@@ -757,7 +759,7 @@ export default function QuickCapture({
         {tile('voice', Mic, 'Rekam suara', hasLocalSpeech ? 'Lokal di perangkat' : 'Ucapkan transaksinya', [colors.gradient[0], '#7C3AED'], () => void startRecording())}
         {tile('receipt', Camera, 'Foto struk', LOCAL_OCR_SUPPORTED ? 'Kamera & OCR lokal' : 'Buka kamera', ['#047857', '#0F766E'], () => void pickReceipt('camera'))}
       </View>
-      <ActionButton size="sm" label="Upload foto dari galeri" variant="secondary" disabled={busy} onPress={() => void pickReceipt('library')} icon={<ImageUp size={17} color={colors.textPrimary} />} />
+      <ActionButton size="sm" label={t('qc_uploadGallery')} variant="secondary" disabled={busy} onPress={() => void pickReceipt('library')} icon={<ImageUp size={17} color={colors.textPrimary} />} />
       {phase.name === 'error' && <InlineNotice message={phase.message} />}
       {retryAsset && !quotaExhausted && (
         <ActionButton
@@ -770,14 +772,14 @@ export default function QuickCapture({
       )}
       {typing || quotaExhausted ? (
         <Card style={styles.typing}>
-          <Text style={[styles.typingTitle, { color: colors.textPrimary }]}>Tulis / dikte cepat (0 kuota AI)</Text>
+          <Text style={[styles.typingTitle, { color: colors.textPrimary }]}>{t('qc_typeQuick')}</Text>
           <Text style={[styles.hint, { color: colors.textSecondary }]}>Dibaca langsung di perangkat ini, tanpa server. Mendukung 25rb, 18k, goceng, kemarin, & nama dompet.</Text>
           <PhraseDraft onSubmit={readPhrase} categories={categories} wallets={wallets} formatNumber={formatNumber} />
         </Card>
       ) : (
         <Pressable accessibilityRole="button" onPress={() => setTyping(true)} style={styles.typeLink} hitSlop={6}>
           <Keyboard size={16} color={colors.accent} />
-          <Text style={[styles.typeLinkText, { color: colors.accent }]}>Tulis / dikte cepat (0 kuota AI)</Text>
+          <Text style={[styles.typeLinkText, { color: colors.accent }]}>{t('qc_typeQuick')}</Text>
         </Pressable>
       )}
       <Text style={[styles.privacy, { color: colors.textMuted }]}>

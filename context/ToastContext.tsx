@@ -2,15 +2,21 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 
 export type ToastTone = 'success' | 'info' | 'error';
 
+export interface ToastAction {
+  label: string;
+  onPress: () => void | Promise<void>;
+}
+
 export interface ToastItem {
   id: number;
   message: string;
   tone: ToastTone;
+  action?: ToastAction;
 }
 
 interface ToastContextValue {
   toast: ToastItem | null;
-  showToast: (message: string, tone?: ToastTone) => void;
+  showToast: (message: string, tone?: ToastTone, action?: ToastAction) => void;
   hideToast: () => void;
 }
 
@@ -33,13 +39,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToast(null);
   }, []);
 
-  const showToast = useCallback((message: string, tone: ToastTone = 'success') => {
+  const showToast = useCallback((message: string, tone: ToastTone = 'success', action?: ToastAction) => {
     if (timerRef.current) clearTimeout(timerRef.current);
-    setToast({ id: nextId.current++, message, tone });
+    setToast({ id: nextId.current++, message, tone, action });
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
       setToast(null);
-    }, 2600);
+    }, action ? 5000 : 2600);
   }, []);
 
   useEffect(() => () => {

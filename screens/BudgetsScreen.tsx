@@ -14,6 +14,7 @@ import { useAuth } from '../context/AuthContext';
 import { useCategories } from '../context/CategoriesContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { useToast } from '../context/ToastContext';
 import { fetchAllTransactions } from '../lib/financeData';
 import { spendingByCategory, summarizeBudgets } from '../lib/moneyTools';
 import type { BudgetTone } from '../lib/moneyTools';
@@ -30,6 +31,7 @@ export default function BudgetsScreen({ navigation }: Props) {
   const { user } = useAuth();
   const { colors, formatNumber } = useTheme();
   const { t } = useLanguage();
+  const { showToast } = useToast();
   const { expense: expenseCategories } = useCategories();
   const userId = user?.id;
   const [budgets, setBudgets] = useState<Budget[]>([]);
@@ -116,12 +118,31 @@ export default function BudgetsScreen({ navigation }: Props) {
 
   async function remove() {
     if (!userId || !deleteTarget || busy.current) return;
+    const removed = budgets.find((item) => item.category === deleteTarget);
     busy.current = true;
     setSaving(true);
     try {
       await deleteBudget(userId, deleteTarget);
       setDeleteTarget(null);
       await load();
+      showToast(
+        t('toast_budgetDeleted'),
+        'info',
+        removed
+          ? {
+            label: t('toast_undo'),
+            onPress: async () => {
+              try {
+                await saveBudget(userId, removed.category, removed.limit);
+                await load();
+                showToast(t('toast_budgetRestored'));
+              } catch {
+                showToast(t('toast_undoFailed'), 'error');
+              }
+            },
+          }
+          : undefined,
+      );
     } catch {
       setDeleteTarget(null);
       setError('Anggaran gagal dihapus. Coba lagi.');

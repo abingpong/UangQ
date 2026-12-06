@@ -3,6 +3,7 @@
 
 import { debtDue, summarizeBudgets } from './moneyTools.ts';
 import type { BudgetTone } from './moneyTools.ts';
+import { dueInfo } from './recurring.ts';
 
 const MAX_RUPIAH_DIGITS = 14;
 
@@ -71,7 +72,7 @@ export function summarizeDayNet(
 
 export interface SmartAlert {
   id: string;
-  route: 'Budgets' | 'Debts';
+  route: 'Budgets' | 'Debts' | 'Recurring';
   severity: 'danger' | 'warn';
   title: string;
   subtitle: string;
@@ -83,12 +84,13 @@ function severityRank(severity: 'danger' | 'warn'): number {
 
 /**
  * Picks up to 3 high-signal notifications for Home: budgets >=80% / over limit,
- * and unsettled debts overdue or due within 3 days.
+ * unsettled debts overdue or due within 3 days, and recurring schedules overdue or due soon.
  */
 export function buildSmartAlerts(input: {
   budgets: readonly { category: string; limit: number }[];
   spending: Record<string, number>;
   debts: readonly { id: string; kind: 'lend' | 'borrow'; person: string; amount: number; dueDate: string | null; settledAt: string | null }[];
+  recurring?: readonly { id: string; title: string; amount: number; nextDue: string }[];
   nowMs: number;
 }): SmartAlert[] {
   const alerts: SmartAlert[] = [];
@@ -135,6 +137,29 @@ export function buildSmartAlerts(input: {
         severity: 'warn',
         title: `${debt.kind === 'lend' ? 'Piutang' : 'Utang'} ${debt.person} segera jatuh tempo`,
         subtitle: dueInfo.label,
+      });
+    }
+  }
+
+  for (const item of input.recurring ?? []) {
+    const dueMs = new Date(item.nextDue).getTime();
+    if (!Number.isFinite(dueMs)) continue;
+    const status = dueInfo(dueMs, input.nowMs);
+    if (status.tone === 'overdue') {
+      alerts.push({
+        id: `recurring-${item.id}`,
+        route: 'Recurring',
+        severity: 'danger',
+        title: `Tagihan ${item.title} lewat tempo`,
+        subtitle: 'Ketuk untuk catat sekarang',
+      });
+    } else if (status.tone === 'today' || status.tone === 'soon') {
+      alerts.push({
+        id: `recurring-${item.id}`,
+        route: 'Recurring',
+        severity: 'warn',
+        title: `${item.title} ${status.tone === 'today' ? 'jatuh tempo hari ini' : 'segera jatuh tempo'}`,
+        subtitle: status.tone === 'today' ? 'Ketuk untuk catat sekarang' : `${status.days} hari lagi`,
       });
     }
   }

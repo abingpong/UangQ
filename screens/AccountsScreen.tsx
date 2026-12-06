@@ -4,7 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, usePreventRemove } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { randomUUID } from 'expo-crypto';
-import { Archive, ArchiveRestore, ArrowLeftRight, Banknote, Building2, ChevronRight, Smartphone, Wallet as WalletIcon } from 'lucide-react-native';
+import { Archive, ArchiveRestore, ArrowLeftRight, Banknote, Building2, ChevronRight, SlidersHorizontal, Smartphone, Wallet as WalletIcon } from 'lucide-react-native';
 import { GradientCard, Nominal } from '../components/Money';
 import { Entrance } from '../components/RevealMotion';
 import { ActionButton, Card, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles, surfaceWebStyle } from '../components/FinanceUI';
@@ -13,9 +13,11 @@ import { resolveProvider } from '../constants/theme';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
+import { useToast } from '../context/ToastContext';
 import { WalletRow } from '../components/WalletNote';
-import { createWallet, fetchWallets, getCachedWallets, setWalletArchived } from '../lib/financeData';
+import { createWallet, fetchWallets, getCachedWallets, saveTransaction, setWalletArchived } from '../lib/financeData';
 import type { Wallet, WalletKind } from '../lib/financeData';
+import { RECONCILE_CATEGORY, reconcileAdjustment } from '../lib/reconcile';
 import { summarizeWallets } from '../lib/walletSummary';
 import { parseInitialBalance } from '../lib/transactionInput';
 import type { HomeStackParamList } from '../navigation/MainTabNavigator';
@@ -42,6 +44,7 @@ export default function AccountsScreen({ navigation }: Props) {
   const { user } = useAuth();
   const { colors, formatCurrency, formatNumber } = useTheme();
   const { t } = useLanguage();
+  const { showToast } = useToast();
   const userId = user?.id;
   const [wallets, setWallets] = useState<Wallet[]>(() => getCachedWallets(userId) ?? []);
   const [loading, setLoading] = useState(() => !(getCachedWallets(userId)?.length));
@@ -59,6 +62,9 @@ export default function AccountsScreen({ navigation }: Props) {
   const [error, setError] = useState('');
   const [retryWallet, setRetryWallet] = useState<WalletRequest | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<Wallet | null>(null);
+  const [reconcileTarget, setReconcileTarget] = useState<Wallet | null>(null);
+  const [actualBalance, setActualBalance] = useState('');
+  const [reconciling, setReconciling] = useState(false);
   const operation = useRef(false);
 
   useFocusEffect(useCallback(() => {
@@ -141,12 +147,66 @@ export default function AccountsScreen({ navigation }: Props) {
     }
   }
 
+  function startReconcile(wallet: Wallet) {
+    setError('');
+    setReconcileTarget(wallet);
+    setActualBalance(String(Math.round(Number(wallet.current_balance))));
+  }
+
+  async function applyReconcile() {
+    if (!reconcileTarget || !userId || operation.current) return;
+    const actual = parseInitialBalance(actualBalance);
+    if (actual === null) return setError(t('wallet_reconcileInvalid'));
+    const recorded = Math.round(Number(reconcileTarget.current_balance));
+    const adj = reconcileAdjustment(recorded, actual);
+    if (!adj) {
+      showToast(t('wallet_reconcileSame'), 'info');
+      setReconcileTarget(null);
+      return;
+    }
+    let id: string;
+    try {
+      id = randomUUID();
+    } catch {
+      return setError(t('wallet_reconcileError'));
+    }
+    operation.current = true;
+    setReconciling(true);
+    setError('');
+    try {
+      await saveTransaction(userId, {
+        id,
+        isNew: true,
+        accountId: reconcileTarget.id,
+        category: RECONCILE_CATEGORY,
+        type: adj.type,
+        amount: adj.amount,
+        notes: t('wallet_reconcileNote'),
+        date: new Date(),
+      });
+      showToast(
+        t('wallet_reconcileDone', {
+          name: reconcileTarget.name,
+          sign: adj.type === 'income' ? '+' : '−',
+          amount: formatNumber(adj.amount),
+        }),
+      );
+      setReconcileTarget(null);
+      refresh();
+    } catch {
+      setError(t('wallet_reconcileError'));
+    } finally {
+      operation.current = false;
+      setReconciling(false);
+    }
+  }
+
   const active = useMemo(() => wallets.filter((wallet) => !wallet.archived_at), [wallets]);
   const archived = useMemo(() => wallets.filter((wallet) => wallet.archived_at), [wallets]);
   const summary = useMemo(() => summarizeWallets(wallets), [wallets]);
   const walletIndexById = useMemo(() => new Map(wallets.map((item, idx) => [item.id, idx])), [wallets]);
   const summaryItemById = useMemo(() => new Map(summary.items.map((item) => [item.wallet.id, item])), [summary]);
-  const locked = saving || !!retryWallet;
+  const locked = saving || reconciling || !!retryWallet;
   usePreventRemove(adding && locked, () => setError('Selesaikan penyimpanan sebelum menutup formulir dompet.'));
   const label = [financeStyles.label, { color: colors.textPrimary }];
   const input = [financeStyles.input, { color: colors.textPrimary, backgroundColor: colors.bgInput, borderColor: colors.border }];
@@ -176,16 +236,30 @@ export default function AccountsScreen({ navigation }: Props) {
         subAmount={subAmount}
         color={walletColor(index)}
         trailing={(
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`${wallet.archived_at ? 'Aktifkan lagi' : 'Arsipkan'} ${wallet.name}`}
-            disabled={locked}
-            onPress={() => setArchiveTarget(wallet)}
-            hitSlop={6}
-            style={({ pressed }) => [styles.rowAction, { backgroundColor: pressed ? colors.accentSoft : colors.bgInput }]}
-          >
-            {wallet.archived_at ? <ArchiveRestore size={17} color={colors.accent} /> : <Archive size={17} color={colors.textSecondary} />}
-          </Pressable>
+          <View style={styles.trailingActions}>
+            {!wallet.archived_at && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${t('wallet_reconcile')} ${wallet.name}`}
+                disabled={locked}
+                onPress={() => startReconcile(wallet)}
+                hitSlop={6}
+                style={({ pressed }) => [styles.rowAction, { backgroundColor: pressed ? colors.accentSoft : colors.bgInput }]}
+              >
+                <SlidersHorizontal size={16} color={colors.accent} />
+              </Pressable>
+            )}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${wallet.archived_at ? 'Aktifkan lagi' : 'Arsipkan'} ${wallet.name}`}
+              disabled={locked}
+              onPress={() => setArchiveTarget(wallet)}
+              hitSlop={6}
+              style={({ pressed }) => [styles.rowAction, { backgroundColor: pressed ? colors.accentSoft : colors.bgInput }]}
+            >
+              {wallet.archived_at ? <ArchiveRestore size={17} color={colors.accent} /> : <Archive size={17} color={colors.textSecondary} />}
+            </Pressable>
+          </View>
         )}
       />
     );
@@ -230,6 +304,32 @@ export default function AccountsScreen({ navigation }: Props) {
           </View>
         )}
         {!adding && !!error && <InlineNotice message={error} />}
+        {reconcileTarget && (
+          <View style={[styles.form, { backgroundColor: colors.bgCard, borderColor: colors.surfaceBorderWidth > 0 ? colors.surfaceBorder : colors.border, borderWidth: Math.max(1, colors.surfaceBorderWidth), borderStyle: colors.surfaceBorderStyle, borderRadius: colors.cardRadius }, surfaceWebStyle(colors)]}>
+            <Text accessibilityRole="header" style={[styles.name, { color: colors.textPrimary }]}>
+              {`${t('wallet_reconcile')} · ${reconcileTarget.name}`}
+            </Text>
+            <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>
+              {t('wallet_reconcileHint', { name: reconcileTarget.name })}
+            </Text>
+            <View style={financeStyles.field}>
+              <Text style={label}>{t('wallet_reconcileActual')}</Text>
+              <TextInput
+                accessibilityLabel={t('wallet_reconcileActual')}
+                value={actualBalance}
+                onChangeText={(value) => { setActualBalance(value); setError(''); }}
+                maxLength={26}
+                keyboardType="numeric"
+                style={input}
+                editable={!reconciling}
+              />
+            </View>
+            <View style={styles.reconcileActions}>
+              <ActionButton size="sm" label={t('common_cancel')} variant="secondary" onPress={() => { setReconcileTarget(null); setError(''); }} disabled={reconciling} />
+              <ActionButton size="sm" label={reconciling ? t('common_saving') : t('wallet_reconcileApply')} onPress={applyReconcile} disabled={reconciling} />
+            </View>
+          </View>
+        )}
         {loading && <ActivityIndicator accessibilityLabel="Memuat dompet" color={colors.accent} />}
         {!loading && !loadError && !active.length && !adding && (
           <View style={styles.empty}>
@@ -317,6 +417,8 @@ const styles = StyleSheet.create({
   transferCard: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 18, padding: 12 },
   transferIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   rowAction: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  trailingActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  reconcileActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
   totalLabel: { fontFamily: fonts.semibold, fontSize: 13 },
   name: { fontSize: 15, fontFamily: fonts.bold },
   walletDetails: { flex: 1, minWidth: 0, gap: 3 },

@@ -52,9 +52,8 @@ export default function ToastBanner() {
           ],
         }}
       >
-        <Pressable
+        <View
           accessibilityRole="alert"
-          onPress={hideToast}
           style={[
             styles.pill,
             {
@@ -67,14 +66,36 @@ export default function ToastBanner() {
             surfaceWebStyle(colors),
           ]}
         >
-          <View style={[styles.iconWrap, { backgroundColor: iconBg }]}>
-            <Icon size={17} color={iconColor} strokeWidth={2.4} />
-          </View>
-          <Text numberOfLines={2} style={[styles.text, { color: colors.textPrimary, fontFamily: colors.fontSemibold }]}>
-            {toast.message}
-          </Text>
+          <Pressable onPress={hideToast} style={styles.mainTap}>
+            <View style={[styles.iconWrap, { backgroundColor: iconBg }]}>
+              <Icon size={17} color={iconColor} strokeWidth={2.4} />
+            </View>
+            <Text numberOfLines={2} style={[styles.text, { color: colors.textPrimary, fontFamily: colors.fontSemibold }]}>
+              {toast.message}
+            </Text>
+          </Pressable>
+          {toast.action && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={toast.action.label}
+              onPress={() => {
+                const onAction = toast.action?.onPress;
+                hideToast();
+                void onAction?.();
+              }}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.actionBtn,
+                { backgroundColor: pressed ? colors.accent : colors.accentSoft },
+              ]}
+            >
+              <Text style={[styles.actionText, { color: colors.accent, fontFamily: colors.fontBold }]}>
+                {toast.action.label}
+              </Text>
+            </Pressable>
+          )}
           {colors.sketchInk && <SketchFrame color={colors.surfaceBorder} strokeWidth={colors.surfaceBorderWidth} />}
-        </Pressable>
+        </View>
       </Animated.View>
     </View>
   );
@@ -91,7 +112,7 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     paddingHorizontal: 14,
     paddingVertical: 10,
     maxWidth: 400,
@@ -100,6 +121,20 @@ const styles = StyleSheet.create({
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 6 },
     elevation: 10,
+  },
+  mainTap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flexShrink: 1,
+  },
+  actionBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  actionText: {
+    fontSize: 12.5,
   },
   iconWrap: {
     width: 30,

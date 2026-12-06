@@ -26,7 +26,7 @@ import { fonts, radius, size } from '../constants/type';
 import { pickWebReceiptImage } from '../lib/capture';
 import { fetchAllTransactions, fetchTransactions, fetchWallets, getCachedAllTransactions, getCachedTransactions, getCachedWallets } from '../lib/financeData';
 import { useCustomCategoryVersion } from '../lib/customCategoryRegistry';
-import { fetchTransferFees, fetchBudgets, fetchDebts } from '../lib/toolsData';
+import { fetchTransferFees, fetchBudgets, fetchDebts, fetchRecurring } from '../lib/toolsData';
 import type { FetchOptions, Transaction, TransactionKind, Wallet } from '../lib/financeData';
 import { buildSmartAlerts } from '../lib/uxHelpers';
 import type { SmartAlert } from '../lib/uxHelpers';
@@ -367,9 +367,10 @@ export default function HomeScreen({ navigation, route }: Props) {
       fetchTransactions(userId, {}, 6, null, { force }),
       fetchBudgets(userId).catch(() => []),
       fetchDebts(userId).catch(() => []),
-    ]).then(([wallets, month, recent, budgets, debts]) => {
+      fetchRecurring(userId).catch(() => []),
+    ]).then(([wallets, month, recent, budgets, debts, recurring]) => {
       if (signal.aborted) return;
-      const alerts = buildSmartAlerts({ budgets, spending: month.spending, debts, nowMs: Date.now() });
+      const alerts = buildSmartAlerts({ budgets, spending: month.spending, debts, recurring, nowMs: Date.now() });
       setData({ wallets: wallets.filter((wallet) => !wallet.archived_at), allWallets: wallets, ...month, recent: recent.rows, alerts });
     }).catch(() => {
       if (!signal.aborted) setError('Ringkasan belum bisa diperbarui. Periksa koneksi lalu coba lagi.');

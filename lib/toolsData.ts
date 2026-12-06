@@ -1,12 +1,14 @@
 import {
-  Timestamp, collection, deleteDoc, doc, getDocs, limit as take, orderBy, query, runTransaction, serverTimestamp, setDoc, where,
+  Timestamp, collection, deleteDoc, doc, getDocs, limit as take, orderBy, query, runTransaction, serverTimestamp, setDoc, updateDoc, where,
 } from 'firebase/firestore';
 import type { DocumentData } from 'firebase/firestore';
 import { requireDb } from './firebase';
-import { StaleDataError, invalidateFinanceCache } from './financeData';
+import { StaleDataError, invalidateFinanceCache, saveTransaction } from './financeData';
 import type { Transaction, TransactionKind } from './financeData';
 import { SETTLE_CATEGORY, settlementType } from './moneyTools';
 import type { DebtKind } from './moneyTools';
+import { nextDueAfterPaid, recurringTxId } from './recurring';
+import type { Frequency } from './recurring';
 
 const col = (uid: string, name: string) => collection(requireDb(), 'users', uid, name);
 const iso = (value: unknown) => (value instanceof Timestamp ? value.toDate().toISOString() : null);
@@ -313,4 +315,92 @@ export async function createCustomCategory(uid: string, category: CustomCategory
 
 export async function deleteCustomCategory(uid: string, id: string) {
   await deleteDoc(doc(col(uid, 'categories'), id));
+}
+
+/* ---------------------------------- Recurring --------------------------------- */
+
+export interface RecurringItem {
+  id: string;
+  title: string;
+  type: TransactionKind;
+  amount: number;
+  category: string;
+  accountId: string;
+  frequency: Frequency;
+  nextDue: string;
+  lastPaidAt: string | null;
+}
+
+export async function fetchRecurring(uid: string): Promise<RecurringItem[]> {
+  const snapshot = await getDocs(query(col(uid, 'recurring'), orderBy('nextDue', 'asc')));
+  return snapshot.docs.map((item): RecurringItem => {
+    const data = item.data();
+    return {
+      id: item.id,
+      title: text(data.title),
+      type: data.type === 'income' ? 'income' : 'expense',
+      amount: whole(data.amount),
+      category: text(data.category),
+      accountId: text(data.accountId),
+      frequency: data.frequency === 'weekly' ? 'weekly' : 'monthly',
+      nextDue: iso(data.nextDue) ?? new Date().toISOString(),
+      lastPaidAt: iso(data.lastPaidAt),
+    };
+  }).filter((item) => item.title && item.amount > 0);
+}
+
+export async function createRecurring(
+  uid: string,
+  item: {
+    id: string;
+    title: string;
+    type: TransactionKind;
+    amount: number;
+    category: string;
+    accountId: string;
+    frequency: Frequency;
+    nextDue: Date;
+  },
+) {
+  await setDoc(doc(col(uid, 'recurring'), item.id), {
+    title: item.title,
+    type: item.type,
+    amount: item.amount,
+    category: item.category,
+    accountId: item.accountId,
+    frequency: item.frequency,
+    nextDue: Timestamp.fromDate(item.nextDue),
+    lastPaidAt: null,
+    createdAt: serverTimestamp(),
+  });
+}
+
+/**
+ * Logs one occurrence as a real transaction (idempotent per due date via `recurringTxId`),
+ * then advances `nextDue` and stamps `lastPaidAt` matching `firestore.rules`.
+ */
+export async function logRecurringNow(uid: string, item: RecurringItem, nowMs = Date.now()): Promise<number> {
+  const parsedDue = new Date(item.nextDue).getTime();
+  const dueMs = Number.isFinite(parsedDue) ? parsedDue : nowMs;
+  await saveTransaction(uid, {
+    id: recurringTxId(item.id, dueMs),
+    isNew: true,
+    accountId: item.accountId,
+    category: item.category,
+    type: item.type,
+    amount: item.amount,
+    notes: item.title,
+    date: new Date(nowMs),
+  });
+  const nextMs = nextDueAfterPaid(dueMs, item.frequency, nowMs);
+  await updateDoc(doc(col(uid, 'recurring'), item.id), {
+    nextDue: Timestamp.fromMillis(nextMs),
+    lastPaidAt: serverTimestamp(),
+  });
+  invalidateFinanceCache(uid);
+  return nextMs;
+}
+
+export async function deleteRecurring(uid: string, id: string) {
+  await deleteDoc(doc(col(uid, 'recurring'), id));
 }

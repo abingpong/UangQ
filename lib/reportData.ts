@@ -5,11 +5,13 @@ import {
   buildReport,
   reportCsv,
   reportDateFields,
+  shiftReportRange,
   type RawReportTransaction,
   type ReportPeriod,
   type ReportRange,
   type ReportTransaction,
 } from './report';
+import { comparePeriods, type PeriodComparison, type TxLite } from './insights';
 import { fetchAllTransactions, fetchWallets } from './financeData';
 import type { Transaction } from './financeData';
 import { fetchTransferFees } from './toolsData';
@@ -31,15 +33,33 @@ export async function fetchReport(
   _signal?: AbortSignal,
   force?: boolean,
 ) {
-  const [rows, fees] = await Promise.all([
+  const prevRange = shiftReportRange(period, range, -1);
+  const [rows, fees, prevRows, prevFees] = await Promise.all([
     fetchAllTransactions(userId, { accountId, from: range.start, to: range.end }, { force }),
     // Transfer admin fees are real expenses; a failure here must not hide the report.
     fetchTransferFees(userId, { from: range.start, to: range.end, accountId }).catch(() => [] as Transaction[]),
+    fetchAllTransactions(userId, { accountId, from: prevRange.start, to: prevRange.end }, { force }).catch(() => null),
+    fetchTransferFees(userId, { from: prevRange.start, to: prevRange.end, accountId }).catch(() => [] as Transaction[]),
   ]);
   const transactions: RawReportTransaction[] = [...rows, ...fees].flatMap((row) => row.transaction_date
     ? [{ id: row.id, transaction_date: row.transaction_date, amount: row.amount, notes: row.notes, accounts: row.accounts, categories: row.categories }]
     : []);
-  return { ...buildReport(transactions, period, range), accountId, period, range };
+  const built = buildReport(transactions, period, range);
+  let comparison: PeriodComparison | null = null;
+  if (prevRows) {
+    const currentLite: TxLite[] = built.transactions.map((item) => ({
+      type: item.type,
+      amount: item.amount,
+      category: item.category,
+    }));
+    const prevLite: TxLite[] = [...prevRows, ...prevFees].flatMap((row) => {
+      const kind = row.categories?.type;
+      if (!row.transaction_date || (kind !== 'income' && kind !== 'expense')) return [];
+      return [{ type: kind, amount: Math.abs(Number(row.amount)), category: row.categories?.name ?? 'Lainnya' }];
+    });
+    comparison = comparePeriods(currentLite, prevLite);
+  }
+  return { ...built, comparison, accountId, period, range };
 }
 
 export async function exportReportCsv(transactions: ReportTransaction[], range: ReportRange) {

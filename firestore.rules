@@ -209,6 +209,28 @@ service cloud.firestore {
           && request.resource.data.count == resource.data.count + 1;
         allow delete: if false;
       }
+
+      // Recurring bills / income templates. Only nextDue and lastPaidAt may change after creation.
+      match /recurring/{recurringId} {
+        function validRecurring(data) {
+          return data.keys().hasOnly(['title', 'type', 'amount', 'category', 'accountId', 'frequency', 'nextDue', 'lastPaidAt', 'createdAt'])
+            && data.title is string && data.title.trim().size() >= 1 && data.title.size() <= 60
+            && data.type in ['income', 'expense']
+            && data.amount is int && data.amount > 0 && data.amount <= 9007199254740991
+            && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+            && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
+            && data.frequency in ['weekly', 'monthly']
+            && data.nextDue is timestamp
+            && (data.lastPaidAt == null || data.lastPaidAt is timestamp)
+            && data.createdAt is timestamp;
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validRecurring(request.resource.data)
+          && request.resource.data.lastPaidAt == null;
+        allow update: if isOwner(uid) && validRecurring(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextDue', 'lastPaidAt']);
+        allow delete: if isOwner(uid);
+      }
     }
   }
 }

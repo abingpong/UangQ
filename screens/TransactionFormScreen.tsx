@@ -15,6 +15,7 @@ import type { ReceiptImage, TransactionDraft } from '../lib/capture';
 import { fonts, radius } from '../constants/type';
 import { resolveProvider } from '../constants/theme';
 import { useCategories } from '../context/CategoriesContext';
+import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
@@ -38,6 +39,7 @@ interface Draft {
 export default function TransactionFormScreen({ navigation, route }: Props) {
   const { user } = useAuth();
   const { colors, formatNumber } = useTheme();
+  const { t } = useLanguage();
   const { showToast } = useToast();
   const insets = useSafeAreaInsets();
   const { expense: expenseCategories, income: incomeCategories } = useCategories();
@@ -45,15 +47,16 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
   const transactionId = route.params?.transactionId;
   const captureMode = route.params?.capture;
   const initialReceipt = route.params?.receipt;
+  const duplicateFrom = route.params?.duplicateFrom;
   const captureKey = route.params?.at ?? 0;
   const cachedWallets = getCachedWallets(userId);
   const [wallets, setWallets] = useState<Wallet[]>(() => cachedWallets ?? []);
   const [draft, setDraft] = useState<Draft>(() => ({
-    type: 'expense',
-    accountId: cachedWallets?.find((wallet) => !wallet.archived_at)?.id ?? '',
-    category: '',
-    amount: '',
-    notes: '',
+    type: duplicateFrom?.type ?? 'expense',
+    accountId: duplicateFrom?.accountId || cachedWallets?.find((wallet) => !wallet.archived_at)?.id || '',
+    category: duplicateFrom?.category ?? '',
+    amount: duplicateFrom?.amount ? formatNumber(duplicateFrom.amount) : '',
+    notes: duplicateFrom?.notes ?? '',
     date: localDateKey(new Date()),
   }));
   const [original, setOriginal] = useState<Transaction | null>(null);
@@ -151,7 +154,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
   const input = [financeStyles.input, { color: colors.textPrimary, backgroundColor: colors.bgInput, borderColor: colors.border }];
   const label = [financeStyles.label, { color: colors.textPrimary }];
 
-  // A fresh capture request (another tap on the + fan) starts over cleanly.
+  // A fresh capture or duplicate request resets the transient state cleanly.
   useEffect(() => {
     setCaptured(null);
     setManualOverride(false);
@@ -159,21 +162,33 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
     setLastReceipt(initialReceipt);
     setForceAiRedo(false);
     setRedoKey(0);
-  }, [captureKey, initialReceipt]);
+    if (!transactionId && duplicateFrom) {
+      setDraft({
+        type: duplicateFrom.type,
+        accountId: duplicateFrom.accountId || cachedWallets?.find((wallet) => !wallet.archived_at)?.id || '',
+        category: duplicateFrom.category,
+        amount: duplicateFrom.amount ? formatNumber(duplicateFrom.amount) : '',
+        notes: duplicateFrom.notes,
+        date: localDateKey(new Date()),
+      });
+    }
+  }, [captureKey, initialReceipt, duplicateFrom, transactionId]);
 
   const dedicatedMode: CaptureMode | undefined = captureMode === 'voice'
     ? 'voice'
     : captureMode === 'receipt' || captureMode === 'library'
       ? 'receipt'
       : undefined;
-  const isCaptureStage = !transactionId && !captured && !manualOverride && !!dedicatedMode;
+  const isCaptureStage = !transactionId && !duplicateFrom && !captured && !manualOverride && !!dedicatedMode;
   const headerTitle = transactionId
-    ? 'Ubah transaksi'
+    ? t('tx_titleEdit')
     : isCaptureStage
-      ? (dedicatedMode === 'voice' ? 'Rekam suara' : 'Foto nota')
+      ? (dedicatedMode === 'voice' ? t('tx_titleVoice') : t('tx_titleReceipt'))
       : captured
-        ? 'Konfirmasi transaksi'
-        : 'Catat transaksi';
+        ? t('tx_titleConfirm')
+        : duplicateFrom
+          ? t('tx_titleDuplicate')
+          : t('tx_titleNew');
 
   usePreventRemove(locked, () => setError('Selesaikan penyimpanan sebelum menutup formulir.'));
 
@@ -210,12 +225,45 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
 
   async function remove() {
     if (!transactionId || !userId || inFlight.current) return;
+    let restoreReq: SaveRequest | null = null;
+    if (original?.account_id && original.categories?.name && original.categories?.type) {
+      try {
+        restoreReq = {
+          id: randomUUID(),
+          isNew: true,
+          accountId: original.account_id,
+          category: original.categories.name,
+          type: original.categories.type,
+          amount: Math.abs(Number(original.amount)),
+          notes: original.notes ?? null,
+          date: original.transaction_date ? new Date(original.transaction_date) : new Date(),
+        };
+      } catch {
+        restoreReq = null;
+      }
+    }
     inFlight.current = true;
     setDeleting(true);
     try {
       await deleteTransaction(userId!, transactionId);
       setConfirmDelete(false);
-      showToast('Transaksi dihapus.', 'info');
+      showToast(
+        t('toast_txDeleted'),
+        'info',
+        restoreReq
+          ? {
+            label: t('toast_undo'),
+            onPress: async () => {
+              try {
+                await saveTransaction(userId!, restoreReq);
+                showToast(t('toast_txRestored'));
+              } catch {
+                showToast(t('toast_undoFailed'), 'error');
+              }
+            },
+          }
+          : undefined,
+      );
       setSaved(true);
     } catch {
       setConfirmDelete(false);
@@ -319,7 +367,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
             <InlineNotice message={loadError} onRetry={() => setLoadVersion((version) => version + 1)} />
           ) : (
             <>
-              {!transactionId && !captured && !manualOverride && captureMode !== 'manual' && (
+              {!transactionId && !duplicateFrom && !captured && !manualOverride && captureMode !== 'manual' && (
                 <QuickCapture
                   key={captureKey}
                   userId={userId}
@@ -574,7 +622,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
               )}
               <ActionButton
                 size="sm"
-                label={saving ? 'Menyimpan…' : retryRequest ? 'Coba simpan ulang' : 'Simpan'}
+                label={saving ? t('common_saving') : retryRequest ? t('tx_saveRetry') : t('tx_save')}
                 onPress={save}
                 disabled={saving || deleting || (!retryRequest && !eligibleWallets.length)}
               />

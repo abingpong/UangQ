@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   ArrowLeftRight, Check, ChevronDown, ChevronRight, ChevronUp, Compass, Globe, HandCoins,
-  KeyRound, Layers, Lock, LogOut, MessageSquarePlus, Palette, PenTool, Pencil, PiggyBank,
+  KeyRound, Layers, Lock, LogOut, MessageSquarePlus, Palette, PenTool, Pencil, PiggyBank, Repeat,
   RotateCcw, Smile, Tags, Target, Wallet,
 } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
@@ -277,6 +277,7 @@ export default function SettingsScreen({ navigation }: Props) {
           <MenuRow icon={Target} title={t('account_budgetsTitle')} subtitle={t('account_budgetsDesc')} onPress={() => navigation.navigate('Budgets')} topBorder />
           <MenuRow icon={PiggyBank} title={t('account_goalsTitle')} subtitle={t('account_goalsDesc')} onPress={() => navigation.navigate('Goals')} topBorder />
           <MenuRow icon={HandCoins} title={t('account_debtsTitle')} subtitle={t('account_debtsDesc')} onPress={() => navigation.navigate('Debts')} topBorder />
+          <MenuRow icon={Repeat} title={t('recurring_title')} subtitle={t('recurring_desc')} onPress={() => navigation.navigate('Recurring')} topBorder />
           <MenuRow icon={Tags} title={t('account_categoriesTitle')} subtitle={t('account_categoriesDesc')} onPress={() => navigation.navigate('Categories')} topBorder />
         </Card>
 

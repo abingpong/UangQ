@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ChevronLeft, ChevronRight, Download, RefreshCw } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, Download, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react-native';
 import DatePickerField from '../components/DatePickerField';
 import { Card, surfaceWebStyle } from '../components/FinanceUI';
 import { useAuth } from '../context/AuthContext';
@@ -26,6 +26,7 @@ import {
   type ReportRange,
 } from '../lib/report';
 import { exportReportCsv, fetchReport, fetchReportAccounts } from '../lib/reportData';
+import type { PeriodComparison } from '../lib/insights';
 import { fonts } from '../constants/type';
 import { GradientCard, Nominal } from '../components/Money';
 import { useCustomCategoryVersion } from '../lib/customCategoryRegistry';
@@ -332,6 +333,11 @@ export default function ReportScreen() {
                   </View>
                 </GradientCard>
               </Entrance>
+              {snapshot.comparison && (
+                <Entrance delay={65} distance={12} duration={340} playKey={owner}>
+                  <PeriodComparisonCard comparison={snapshot.comparison} />
+                </Entrance>
+              )}
               {snapshot.transactions.length > 0 ? (
                 <>
                   <Entrance delay={80} distance={12} duration={320} playKey={owner}>
@@ -447,6 +453,76 @@ function compactFigure(amount: number) {
   if (amount >= 1e6) return `Rp${fmt(amount / 1e6)} jt`;
   if (amount >= 1e3) return `Rp${fmt(amount / 1e3)} rb`;
   return `Rp${fmt(amount)}`;
+}
+
+function PeriodComparisonCard({ comparison }: { comparison: PeriodComparison }) {
+  const { colors, formatNumber } = useTheme();
+  const { t } = useLanguage();
+  const hasPrev = comparison.incomePrev > 0 || comparison.expensePrev > 0;
+
+  const expenseLabel = comparison.expensePct === null
+    ? null
+    : comparison.expensePct > 0
+      ? t('report_expenseUp', { pct: comparison.expensePct })
+      : comparison.expensePct < 0
+        ? t('report_expenseDown', { pct: Math.abs(comparison.expensePct) })
+        : t('report_expenseSame');
+
+  const incomeLabel = comparison.incomePct === null
+    ? null
+    : comparison.incomePct > 0
+      ? t('report_incomeUp', { pct: comparison.incomePct })
+      : comparison.incomePct < 0
+        ? t('report_incomeDown', { pct: Math.abs(comparison.incomePct) })
+        : t('report_incomeSame');
+
+  return (
+    <Card style={styles.compareCard}>
+      <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>
+        {t('report_vsPrev')}
+      </Text>
+      {!hasPrev ? (
+        <Text style={[styles.label, { color: colors.textSecondary, fontFamily: colors.fontBody }]}>
+          {t('report_noPrev')}
+        </Text>
+      ) : (
+        <>
+          <View style={styles.comparePills}>
+            {expenseLabel && (
+              <View style={[styles.comparePill, { backgroundColor: (comparison.expensePct ?? 0) > 0 ? colors.redBg : colors.greenBg }]}>
+                {(comparison.expensePct ?? 0) > 0
+                  ? <TrendingUp size={14} color={colors.red} />
+                  : <TrendingDown size={14} color={colors.green} />}
+                <Text style={[styles.comparePillText, { color: (comparison.expensePct ?? 0) > 0 ? colors.red : colors.green, fontFamily: colors.fontBold }]}>
+                  {expenseLabel}
+                </Text>
+              </View>
+            )}
+            {incomeLabel && (
+              <View style={[styles.comparePill, { backgroundColor: (comparison.incomePct ?? 0) >= 0 ? colors.greenBg : colors.redBg }]}>
+                {(comparison.incomePct ?? 0) >= 0
+                  ? <TrendingUp size={14} color={colors.green} />
+                  : <TrendingDown size={14} color={colors.red} />}
+                <Text style={[styles.comparePillText, { color: (comparison.incomePct ?? 0) >= 0 ? colors.green : colors.red, fontFamily: colors.fontBold }]}>
+                  {incomeLabel}
+                </Text>
+              </View>
+            )}
+          </View>
+          {comparison.biggestRise && (
+            <Text style={[styles.compareMove, { color: colors.red, fontFamily: colors.fontMedium }]}>
+              {t('report_biggestRise', { category: comparison.biggestRise.category, amount: formatNumber(comparison.biggestRise.delta) })}
+            </Text>
+          )}
+          {comparison.biggestDrop && (
+            <Text style={[styles.compareMove, { color: colors.green, fontFamily: colors.fontMedium }]}>
+              {t('report_biggestDrop', { category: comparison.biggestDrop.category, amount: formatNumber(Math.abs(comparison.biggestDrop.delta)) })}
+            </Text>
+          )}
+        </>
+      )}
+    </Card>
+  );
 }
 
 /** Executive summary pie chart comparing total Income vs Expense in the selected period. */
@@ -784,6 +860,11 @@ const styles = StyleSheet.create({
   summary: { flexDirection: 'row', gap: 8, marginTop: 10 },
   summaryTile: { flex: 1, minWidth: 0, padding: 9, gap: 2, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.14)' },
   amount: { fontSize: 14.5, fontFamily: fonts.bold, fontVariant: ['tabular-nums'] },
+  compareCard: { borderRadius: 18, padding: 13, gap: 8 },
+  comparePills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  comparePill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
+  comparePillText: { fontSize: 12 },
+  compareMove: { fontSize: 12.5 },
   chart: { borderRadius: 18, padding: 13, gap: 10 },
   chartTitle: { fontSize: 15, fontFamily: fonts.bold },
   chartRow: { flexDirection: 'row', gap: 12 },

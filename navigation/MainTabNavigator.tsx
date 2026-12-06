@@ -22,20 +22,31 @@ import BudgetsScreen from '../screens/BudgetsScreen';
 import GoalsScreen from '../screens/GoalsScreen';
 import DebtsScreen from '../screens/DebtsScreen';
 import CategoriesScreen from '../screens/CategoriesScreen';
+import RecurringScreen from '../screens/RecurringScreen';
 import FeedbackScreen from '../screens/FeedbackScreen';
+import type { TransactionKind } from '../lib/financeData';
 import { CategoriesProvider } from '../context/CategoriesContext';
+
+export interface DuplicateDraft {
+  type: TransactionKind;
+  accountId: string;
+  category: string;
+  amount: number;
+  notes: string;
+}
 
 export type HomeStackParamList = {
   HomeMain: { tour?: number } | undefined;
   Accounts: undefined;
   TransactionsList: undefined;
   /** `at` makes each capture tap a fresh request even when the form is already open. */
-  TransactionForm: { transactionId?: string; capture?: CaptureChoice; receipt?: ReceiptImage; at?: number } | undefined;
+  TransactionForm: { transactionId?: string; capture?: CaptureChoice; receipt?: ReceiptImage; duplicateFrom?: DuplicateDraft; at?: number } | undefined;
   Settings: undefined;
   Transfer: undefined;
   Budgets: undefined;
   Goals: undefined;
   Debts: undefined;
+  Recurring: undefined;
   Categories: undefined;
   Feedback: undefined;
 };
@@ -61,6 +72,7 @@ function toolScreens(Stack: typeof HomeStack) {
       <Stack.Screen name="Budgets" component={BudgetsScreen} />
       <Stack.Screen name="Goals" component={GoalsScreen} />
       <Stack.Screen name="Debts" component={DebtsScreen} />
+      <Stack.Screen name="Recurring" component={RecurringScreen} />
       <Stack.Screen name="Categories" component={CategoriesScreen} />
       <Stack.Screen name="Feedback" component={FeedbackScreen} />
     </>
