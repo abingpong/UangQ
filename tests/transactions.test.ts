@@ -14,6 +14,16 @@ test('normalizes Indonesian grouping without dropping zeros or accepting partial
 
 test('uses spoken rupiah units and keeps unrelated date digits out of the amount', () => {
   assert.equal(parseSpokenRupiah('Beli makan siang 25 ribu pakai GoPay'), 25000);
+  assert.equal(parseSpokenRupiah('Kopi 25k'), 25000);
+  assert.equal(parseSpokenRupiah('Kopi 1,5k'), 1500);
+  assert.equal(parseSpokenRupiah('Parkir goceng'), 5000);
+  assert.equal(parseSpokenRupiah('Beli pulsa ceban'), 10000);
+  assert.equal(parseSpokenRupiah('Jajan goban'), 50000);
+  assert.equal(parseSpokenRupiah('Bonus setengah juta'), 500000);
+  assert.equal(parseSpokenRupiah('Bakso lima belas ribu'), 15000);
+  assert.equal(parseSpokenRupiah('Goceng dan ceban'), null);
+  assert.equal(parseSpokenRupiah('Makan 3 hari lalu'), null);
+  assert.equal(parseSpokenRupiah('Beli 25.000 3 hari lalu'), 25000);
   assert.equal(parseSpokenRupiah('Beli makan 25 ribu tanggal 12'), 25000);
   assert.equal(parseSpokenRupiah('Gaji 1,5 juta'), 1500000);
   assert.equal(parseSpokenRupiah('Kopi 1,005 ribu'), 1005);

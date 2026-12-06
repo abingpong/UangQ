@@ -191,6 +191,24 @@ service cloud.firestore {
         allow create: if isOwner(uid) && validFeedback(request.resource.data);
         allow update, delete: if false;
       }
+
+      // Daily AI quota counter (max 15 requests per day; delete blocked to prevent reset).
+      match /aiQuota/{dateKey} {
+        function validAiQuota(data) {
+          return dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+            && data.keys().hasOnly(['count', 'date', 'updatedAt'])
+            && data.date is string && data.date == dateKey
+            && data.count is int && data.count >= 1 && data.count <= 15
+            && data.updatedAt is timestamp;
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validAiQuota(request.resource.data)
+          && request.resource.data.count == 1;
+        allow update: if isOwner(uid) && validAiQuota(request.resource.data)
+          && request.resource.data.date == resource.data.date
+          && request.resource.data.count == resource.data.count + 1;
+        allow delete: if false;
+      }
     }
   }
 }

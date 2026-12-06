@@ -33,3 +33,29 @@ test('unclear amount stays empty and low confidence', () => {
   assert.equal(draft.amount, null);
   assert.equal(draft.confidence, 'low');
 });
+
+test('supports k shorthand, slang, relative dates, and wallet matching', () => {
+  const wallets = [
+    { id: 'w-bca', name: 'BCA' },
+    { id: 'w-bcas', name: 'BCA Syariah' },
+    { id: 'w-gopay', name: 'GoPay' },
+  ];
+  const yesterday = localDraft('kopi 18k kemarin pakai GoPay', categories, '2026-12-05', wallets);
+  assert.equal(yesterday.amount, 18000);
+  assert.equal(yesterday.date, '2026-12-04');
+  assert.equal(yesterday.walletId, 'w-gopay');
+  assert.equal(yesterday.category, 'Makanan & Minuman');
+  assert.equal(yesterday.note, 'Kopi pakai GoPay');
+
+  const twoDaysAgo = localDraft('parkir goceng kemarin lusa lewat BCA Syariah', categories, '2026-12-01', wallets);
+  assert.equal(twoDaysAgo.amount, 5000);
+  assert.equal(twoDaysAgo.date, '2026-11-29');
+  assert.equal(twoDaysAgo.walletId, 'w-bcas');
+  assert.equal(twoDaysAgo.category, 'Transportasi');
+
+  const threeDaysAgo = localDraft('warteg 20rb 3 hari lalu', categories, '2026-12-02', wallets);
+  assert.equal(threeDaysAgo.amount, 20000);
+  assert.equal(threeDaysAgo.date, '2026-11-29');
+  assert.equal(threeDaysAgo.walletId, null);
+  assert.equal(threeDaysAgo.category, 'Makanan & Minuman');
+});

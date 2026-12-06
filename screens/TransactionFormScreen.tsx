@@ -194,6 +194,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
       amount: result.amount ? formatNumber(result.amount) : previous.amount,
       notes: result.note || previous.notes,
       category: result.category && names.includes(result.category) ? result.category : previous.type === result.type ? previous.category : '',
+      accountId: result.walletId && eligibleWallets.some((wallet) => wallet.id === result.walletId) ? result.walletId : previous.accountId,
       date: result.date ?? previous.date,
     }));
     setCaptured({ kind, draft: result });
@@ -298,6 +299,8 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
           {isCaptureStage ? (
             <QuickCapture
               key={`${captureKey}-${redoKey}`}
+              userId={userId}
+              wallets={eligibleWallets}
               focusedMode={dedicatedMode}
               autoStart={captureMode === 'manual' ? undefined : captureMode}
               initialReceipt={redoReceipt ?? initialReceipt}
@@ -314,6 +317,8 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
               {!transactionId && !captured && !manualOverride && captureMode !== 'manual' && (
                 <QuickCapture
                   key={captureKey}
+                  userId={userId}
+                  wallets={eligibleWallets}
                   disabled={locked}
                   categories={{ income: incomeCategories, expense: expenseCategories }}
                   onDraft={applyCapture}

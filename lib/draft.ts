@@ -9,6 +9,7 @@ export interface TransactionDraft {
   merchant: string | null;
   date: string | null;
   category: string | null;
+  walletId?: string | null;
   confidence: 'high' | 'medium' | 'low';
   transcript: string | null;
 }

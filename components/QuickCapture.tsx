@@ -7,6 +7,8 @@ import type { RecordingOptions } from 'expo-audio';
 import { Camera, ImageUp, Keyboard, Mic, PenLine, ScanLine, Square } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
+import { AI_DAILY_LIMIT, AiQuotaError, consumeAiQuota, getAiQuotaStatus } from '../lib/aiQuota';
+import type { AiQuotaStatus } from '../lib/aiQuota';
 import { CaptureCancelledError, receiptPayload, requestDraft, voicePayload } from '../lib/capture';
 import type { ReceiptImage, TransactionDraft } from '../lib/capture';
 import { localDraft } from '../lib/localDraft';
@@ -37,6 +39,8 @@ const speechPreset: RecordingOptions = {
 };
 
 interface Props {
+  userId?: string;
+  wallets?: readonly { id: string; name: string }[];
   categories: { income: string[]; expense: string[] };
   disabled?: boolean;
   autoStart?: CaptureMode | 'library';
@@ -47,12 +51,13 @@ interface Props {
   onSwitchManual?: () => void;
 }
 
-export default function QuickCapture({ categories, disabled, autoStart, initialReceipt, focusedMode, onDraft, onCancel, onSwitchManual }: Props) {
-  const { colors } = useTheme();
+export default function QuickCapture({ userId, wallets, categories, disabled, autoStart, initialReceipt, focusedMode, onDraft, onCancel, onSwitchManual }: Props) {
+  const { colors, formatNumber } = useTheme();
   const recorder = useAudioRecorder(speechPreset);
   const recorderState = useAudioRecorderState(recorder, 250);
   const [phase, setPhase] = useState<Phase>({ name: 'idle' });
   const [typing, setTyping] = useState(false);
+  const [quotaStatus, setQuotaStatus] = useState<AiQuotaStatus | null>(null);
   const mounted = useRef(true);
   const started = useRef(false);
   const cancelled = useRef(false);
@@ -64,6 +69,16 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
     abortRef.current?.abort();
     abortRef.current = null;
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    getAiQuotaStatus(userId).then((status) => {
+      if (!active || !mounted.current) return;
+      setQuotaStatus(status);
+      if (status.remaining <= 0) setTyping(true);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [userId]);
 
   // One authored moment: the mic breathes while it listens.
   useEffect(() => {
@@ -85,6 +100,8 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
     abortRef.current = controller;
     setPhase({ name: 'reading', kind });
     try {
+      const updatedQuota = await consumeAiQuota(userId);
+      if (mounted.current) setQuotaStatus(updatedQuota);
       const payload = await load();
       if (controller.signal.aborted || !mounted.current) return;
       const draft = await requestDraft(kind, payload, categories, controller.signal);
@@ -93,6 +110,12 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
       onDraft(draft, kind);
     } catch (error) {
       if (controller.signal.aborted || error instanceof CaptureCancelledError || !mounted.current) return;
+      if (error instanceof AiQuotaError) {
+        setQuotaStatus(error.status);
+        setPhase({ name: 'error', kind, message: error.message });
+        if (error.reason === 'daily_limit') setTyping(true);
+        return;
+      }
       console.warn('[UangQ QuickCapture]', error);
       setPhase({ name: 'error', kind, message: error instanceof Error ? error.message : 'Gagal membaca. Isi manual saja.' });
       // A voice note that the server cannot read falls back to the on-device phrase reader.
@@ -104,6 +127,14 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
 
   async function pickReceipt(source: 'camera' | 'library') {
     if (disabled) return;
+    if (quotaStatus && quotaStatus.remaining <= 0) {
+      setTyping(true);
+      return setPhase({
+        name: 'error',
+        kind: 'receipt',
+        message: `Batas AI harian (${quotaStatus.limit}×) tercapai. Gunakan tulis/dikte kalimat lokal di bawah (0 kuota AI) atau isi manual.`,
+      });
+    }
     try {
       if (source === 'camera' && Platform.OS !== 'web') {
         const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -123,6 +154,14 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
 
   async function startRecording() {
     if (disabled) return;
+    if (quotaStatus && quotaStatus.remaining <= 0) {
+      setTyping(true);
+      return setPhase({
+        name: 'error',
+        kind: 'voice',
+        message: `Batas AI harian (${quotaStatus.limit}×) tercapai. Gunakan tulis/dikte kalimat lokal di bawah (0 kuota AI).`,
+      });
+    }
     try {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
@@ -169,7 +208,7 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
   }
 
   function readPhrase(phrase: string) {
-    const draft = localDraft(phrase, categories, localDateKey(new Date()));
+    const draft = localDraft(phrase, categories, localDateKey(new Date()), wallets);
     setPhase({ name: 'idle' });
     setTyping(false);
     onDraft(draft, 'voice');
@@ -202,6 +241,38 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
 
   const seconds = Math.floor(recorderState.durationMillis / 1000);
   const busy = phase.name === 'reading' || phase.name === 'recording' || !!disabled;
+  const remainingQuota = quotaStatus?.remaining ?? AI_DAILY_LIMIT;
+  const quotaLimit = quotaStatus?.limit ?? AI_DAILY_LIMIT;
+  const quotaExhausted = remainingQuota <= 0;
+  const quotaPill = (
+    <View
+      style={[
+        styles.quotaPill,
+        {
+          backgroundColor: quotaExhausted
+            ? colors.redBg
+            : remainingQuota <= 3
+              ? 'rgba(217, 119, 6, 0.14)'
+              : colors.accentSoft,
+        },
+      ]}
+    >
+      <Text
+        style={[
+          styles.quotaText,
+          {
+            color: quotaExhausted
+              ? colors.red
+              : remainingQuota <= 3
+                ? (colors.dark ? '#FBBF24' : '#B45309')
+                : colors.accent,
+          },
+        ]}
+      >
+        {`Kuota AI hari ini: ${remainingQuota}/${quotaLimit}`}
+      </Text>
+    </View>
+  );
 
   if (phase.name === 'recording') {
     const ring = { transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.7] }) }], opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.45, 0] }) };
@@ -257,23 +328,24 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
   if (focusedMode === 'voice') {
     return (
       <View style={styles.wrap}>
+        {quotaPill}
         {phase.name === 'error' && <InlineNotice message={phase.message} />}
         <ActionButton
           label="Rekam suara lagi"
-          disabled={busy}
+          disabled={busy || quotaExhausted}
           onPress={() => void startRecording()}
           icon={<Mic size={18} color={colors.onAccent} />}
         />
-        {typing ? (
+        {typing || quotaExhausted ? (
           <Card style={styles.typing}>
-            <Text style={[styles.typingTitle, { color: colors.textPrimary }]}>Tulis seperti Anda mengucapkannya</Text>
-            <Text style={[styles.hint, { color: colors.textSecondary }]}>Dibaca langsung di perangkat ini, tanpa server. Satu nominal per kalimat.</Text>
-            <PhraseDraft onSubmit={readPhrase} />
+            <Text style={[styles.typingTitle, { color: colors.textPrimary }]}>Tulis / dikte cepat (0 kuota AI)</Text>
+            <Text style={[styles.hint, { color: colors.textSecondary }]}>Dibaca langsung di perangkat ini, tanpa server. Mendukung 25rb, 18k, goceng, kemarin, & nama dompet.</Text>
+            <PhraseDraft onSubmit={readPhrase} categories={categories} wallets={wallets} formatNumber={formatNumber} />
           </Card>
         ) : (
           <Pressable accessibilityRole="button" onPress={() => setTyping(true)} style={styles.typeLink} hitSlop={6}>
             <Keyboard size={16} color={colors.accent} />
-            <Text style={[styles.typeLinkText, { color: colors.accent }]}>Tulis kalimatnya saja</Text>
+            <Text style={[styles.typeLinkText, { color: colors.accent }]}>Tulis / dikte cepat (0 kuota AI)</Text>
           </Pressable>
         )}
         {onSwitchManual && (
@@ -292,10 +364,11 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
   if (focusedMode === 'receipt') {
     return (
       <View style={styles.wrap}>
+        {quotaPill}
         {phase.name === 'error' && <InlineNotice message={phase.message} />}
         <ActionButton
           label={Platform.OS === 'web' ? 'Pilih atau foto nota' : 'Buka kamera'}
-          disabled={busy}
+          disabled={busy || quotaExhausted}
           onPress={() => void pickReceipt('camera')}
           icon={<Camera size={18} color={colors.onAccent} />}
         />
@@ -303,7 +376,7 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
           <ActionButton
             label="Pilih nota dari galeri"
             variant="secondary"
-            disabled={busy}
+            disabled={busy || quotaExhausted}
             onPress={() => void pickReceipt('library')}
             icon={<ImageUp size={18} color={colors.textPrimary} />}
           />
@@ -345,6 +418,7 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
 
   return (
     <View style={styles.wrap}>
+      {quotaPill}
       <View style={styles.tiles}>
         {tile('voice', Mic, 'Rekam suara', 'Ucapkan transaksinya', [colors.gradient[0], '#7C3AED'], () => void startRecording())}
         {tile('receipt', Camera, 'Foto struk', Platform.OS === 'web' ? 'Kamera atau file' : 'Buka kamera', ['#047857', '#0F766E'], () => void pickReceipt('camera'))}
@@ -353,16 +427,16 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
         <ActionButton label="Pilih struk dari galeri" variant="secondary" disabled={busy} onPress={() => void pickReceipt('library')} icon={<ImageUp size={18} color={colors.textPrimary} />} />
       )}
       {phase.name === 'error' && <InlineNotice message={phase.message} />}
-      {typing ? (
+      {typing || quotaExhausted ? (
         <Card style={styles.typing}>
-          <Text style={[styles.typingTitle, { color: colors.textPrimary }]}>Tulis seperti Anda mengucapkannya</Text>
-          <Text style={[styles.hint, { color: colors.textSecondary }]}>Dibaca langsung di perangkat ini, tanpa server. Satu nominal per kalimat.</Text>
-          <PhraseDraft onSubmit={readPhrase} />
+          <Text style={[styles.typingTitle, { color: colors.textPrimary }]}>Tulis / dikte cepat (0 kuota AI)</Text>
+          <Text style={[styles.hint, { color: colors.textSecondary }]}>Dibaca langsung di perangkat ini, tanpa server. Mendukung 25rb, 18k, goceng, kemarin, & nama dompet.</Text>
+          <PhraseDraft onSubmit={readPhrase} categories={categories} wallets={wallets} formatNumber={formatNumber} />
         </Card>
       ) : (
         <Pressable accessibilityRole="button" onPress={() => setTyping(true)} style={styles.typeLink} hitSlop={6}>
           <Keyboard size={16} color={colors.accent} />
-          <Text style={[styles.typeLinkText, { color: colors.accent }]}>Tidak bisa bicara? Tulis kalimatnya</Text>
+          <Text style={[styles.typeLinkText, { color: colors.accent }]}>Tulis / dikte cepat (0 kuota AI)</Text>
         </Pressable>
       )}
       <Text style={[styles.privacy, { color: colors.textMuted }]}>Foto dan rekaman dikirim ke Google Gemini untuk dibaca, lalu tidak disimpan. Periksa hasilnya sebelum menyimpan.</Text>
@@ -372,6 +446,8 @@ export default function QuickCapture({ categories, disabled, autoStart, initialR
 
 const styles = StyleSheet.create({
   wrap: { gap: 12 },
+  quotaPill: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
+  quotaText: { fontFamily: fonts.semibold, fontSize: 12 },
   flex: { flex: 1 },
   flex2: { flex: 2 },
   center: { textAlign: 'center' },
