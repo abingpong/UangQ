@@ -225,6 +225,41 @@ function friendlyError(error: unknown) {
   return 'AI belum bisa membaca file ini. Coba lagi atau isi manual.';
 }
 
+  async function runModelWithFallback(
+    primaryModel: string,
+    kind: 'receipt' | 'voice',
+    parts: Array<string | { type: 'inlineData'; inlineData: { data: string; mimeType: string } }>,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const run = async (modelName: string): Promise<unknown> => {
+      const aiModel = getModel(modelName, kind);
+      const result = await aiModel.generateContent(parts, { signal, timeout: REQUEST_TIMEOUT_MS });
+      try {
+        return JSON.parse(result.response.text());
+      } catch {
+        return null;
+      }
+    };
+
+    try {
+      return await run(primaryModel);
+    } catch (error) {
+      if (signal?.aborted) throw new CaptureCancelledError();
+      if (primaryModel !== FALLBACK_MODEL && isRetryableError(error)) {
+        console.warn('[UangQ capture] primary model failed, retrying fallback:', error);
+        try {
+          return await run(FALLBACK_MODEL);
+        } catch (fallbackError) {
+          if (signal?.aborted) throw new CaptureCancelledError();
+          console.warn('[UangQ capture]', fallbackError);
+          throw new Error(friendlyError(fallbackError));
+        }
+      }
+      console.warn('[UangQ capture]', error);
+      throw new Error(friendlyError(error));
+    }
+  }
+
 /** Sends the photo or voice note to Gemini through Firebase AI Logic and returns a checked draft. */
 export async function requestDraft(
   kind: 'receipt' | 'voice',
@@ -239,36 +274,28 @@ export async function requestDraft(
 
   const prompt = buildPrompt(request);
   const mediaPart = { type: 'inlineData' as const, inlineData: { data: request.data, mimeType: request.mimeType } };
-
-  async function runCapture(modelName: string): Promise<unknown> {
-    const aiModel = getModel(modelName, kind);
-    const result = await aiModel.generateContent([prompt, mediaPart], { signal, timeout: REQUEST_TIMEOUT_MS });
-    try {
-      return JSON.parse(result.response.text());
-    } catch {
-      return null;
-    }
-  }
-
   const primaryModel = kind === 'voice' ? VOICE_MODEL : RECEIPT_MODEL;
-  let raw: unknown = null;
-  try {
-    raw = await runCapture(primaryModel);
-  } catch (error) {
-    if (signal?.aborted) throw new CaptureCancelledError();
-    if (primaryModel !== FALLBACK_MODEL && isRetryableError(error)) {
-      console.warn('[UangQ capture] primary model failed, retrying fallback:', error);
-      try {
-        raw = await runCapture(FALLBACK_MODEL);
-      } catch (fallbackError) {
-        if (signal?.aborted) throw new CaptureCancelledError();
-        console.warn('[UangQ capture]', fallbackError);
-        throw new Error(friendlyError(fallbackError));
-      }
-    } else {
-      console.warn('[UangQ capture]', error);
-      throw new Error(friendlyError(error));
-    }
-  }
+  const raw = await runModelWithFallback(primaryModel, kind, [prompt, mediaPart], signal);
   return { ...normalizeDraft(raw, request), source: 'ai' };
+}
+
+/** Parses an Indonesian transaction phrase with Gemini when on-device parsing cannot extract details confidently. */
+export async function requestTextDraft(
+  phrase: string,
+  categories: { income: string[]; expense: string[] },
+  signal?: AbortSignal,
+): Promise<TransactionDraft> {
+  ensureAbortSignalAny();
+  if (signal?.aborted) throw new CaptureCancelledError();
+  const cleanPhrase = phrase.replace(/\s+/g, ' ').trim().slice(0, 300);
+  const today = localDateKey(new Date());
+  const request = { kind: 'voice' as const, today, categories };
+  const prompt = buildPrompt(request);
+  const raw = await runModelWithFallback(VOICE_MODEL, 'voice', [prompt, `Kalimat pengguna: ${cleanPhrase}`], signal);
+  const normalized = normalizeDraft(raw, request);
+  return {
+    ...normalized,
+    transcript: normalized.transcript || cleanPhrase || null,
+    source: 'ai',
+  };
 }

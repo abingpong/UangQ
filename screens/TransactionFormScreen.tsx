@@ -63,9 +63,6 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
   const [captured, setCaptured] = useState<{ kind: CaptureMode; draft: TransactionDraft } | null>(null);
   const [manualOverride, setManualOverride] = useState(false);
   const [redoKey, setRedoKey] = useState(0);
-  const [redoReceipt, setRedoReceipt] = useState<ReceiptImage | undefined>(undefined);
-  const [lastReceipt, setLastReceipt] = useState<ReceiptImage | undefined>(initialReceipt);
-  const [forceAiRedo, setForceAiRedo] = useState(false);
   const [loading, setLoading] = useState(() => Boolean(transactionId || !cachedWallets));
   const [loadError, setLoadError] = useState('');
   const [loadVersion, setLoadVersion] = useState(0);
@@ -158,9 +155,6 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
   useEffect(() => {
     setCaptured(null);
     setManualOverride(false);
-    setRedoReceipt(undefined);
-    setLastReceipt(initialReceipt);
-    setForceAiRedo(false);
     setRedoKey(0);
     if (!transactionId && duplicateFrom) {
       setDraft({
@@ -354,9 +348,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
               wallets={eligibleWallets}
               focusedMode={dedicatedMode}
               autoStart={captureMode === 'manual' ? undefined : captureMode}
-              initialReceipt={redoReceipt ?? initialReceipt}
-              forceAi={forceAiRedo}
-              onReceiptAsset={setLastReceipt}
+              initialReceipt={initialReceipt}
               disabled={locked}
               categories={{ income: incomeCategories, expense: expenseCategories }}
               onDraft={applyCapture}
@@ -372,8 +364,6 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                   key={captureKey}
                   userId={userId}
                   wallets={eligibleWallets}
-                  forceAi={forceAiRedo}
-                  onReceiptAsset={setLastReceipt}
                   disabled={locked}
                   categories={{ income: incomeCategories, expense: expenseCategories }}
                   onDraft={applyCapture}
@@ -387,38 +377,18 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                       {captured.draft.amount === null
                         ? 'Nominal belum terbaca. Isi nominalnya, lalu periksa kolom lain.'
                         : captured.draft.confidence === 'low'
-                          ? `Terisi ${captured.draft.source === 'local' ? 'lokal ' : ''}dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}, tetapi kurang yakin. Periksa nominal dan kategori.`
-                          : `Terisi ${captured.draft.source === 'local' ? 'lokal ' : 'AI '}dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}${captured.draft.source === 'local' ? ' (0 kuota AI)' : ''}. Periksa lalu simpan.`}
+                          ? `Terisi dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}, tetapi kurang yakin. Periksa nominal dan kategori.`
+                          : `Terisi otomatis dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}. Periksa lalu simpan.`}
                     </Text>
                     {!!captured.draft.transcript && <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>“{captured.draft.transcript}”</Text>}
                     {!!captured.draft.merchant && captured.kind === 'receipt' && <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>{captured.draft.merchant}</Text>}
                   </View>
                   {!locked && (
                     <View style={styles.capturedActions}>
-                      {captured.kind === 'receipt' && captured.draft.source === 'local' && lastReceipt && (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel="Bantu baca nota dengan AI"
-                          onPress={() => {
-                            setRedoReceipt(lastReceipt);
-                            setForceAiRedo(true);
-                            setCaptured(null);
-                            setManualOverride(false);
-                            setRedoKey((k) => k + 1);
-                          }}
-                          hitSlop={6}
-                          style={[styles.aiAssistBtn, { backgroundColor: colors.bgCard, borderColor: colors.accent }]}
-                        >
-                          <Sparkles size={13} color={colors.accent} />
-                          <Text style={[styles.aiAssistText, { color: colors.accent }]}>Bantu AI</Text>
-                        </Pressable>
-                      )}
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={captured.kind === 'receipt' ? 'Foto nota lagi' : 'Rekam ulang'}
                         onPress={() => {
-                          setForceAiRedo(false);
-                          setRedoReceipt(undefined);
                           setCaptured(null);
                           setManualOverride(false);
                           setRedoKey((k) => k + 1);
@@ -642,8 +612,6 @@ const styles = StyleSheet.create({
   capturedText: { flex: 1, gap: 3 },
   capturedTitle: { fontFamily: fonts.semibold, fontSize: 13.5, lineHeight: 19 },
   capturedActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  aiAssistBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, height: 32, borderRadius: 999, borderWidth: 1 },
-  aiAssistText: { fontFamily: fonts.bold, fontSize: 11.5 },
   redo: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   amountBox: { gap: 6, padding: 13 },
   segment: { flexDirection: 'row', borderRadius: radius.chip, padding: 3 },
