@@ -2,7 +2,7 @@
 
 UangQ adalah aplikasi pencatatan keuangan pribadi berbahasa Indonesia (Rupiah / IDR) untuk **Android**, **iOS**, dan **Web (PWA)**. Dibangun dengan Expo / React Native dan Firebase (Authentication + Cloud Firestore), dirancang untuk pencatatan cepat dan saldo dompet yang selalu sinkron.
 
-- **Website Pengenalan:** https://landing-swart-phi.vercel.app
+- **Website Pengenalan:** https://uang-q.vercel.app
 - **Aplikasi Web / PWA:** https://uangq-bqz8b.firebaseapp.com *(untuk login Google di browser HP, gunakan alamat `firebaseapp.com`)*
 - **Unduh APK Android:** Tersedia langsung melalui tombol unduhan di website pengenalan atau di halaman [GitHub Releases](https://github.com/abingpong/UangQ/releases).
 
