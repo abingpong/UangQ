@@ -3,9 +3,21 @@ import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
 import { useAuth } from './AuthContext';
+import {
+  authenticateBiometric,
+  getBiometricAvailability,
+  type BiometricAuthResult,
+  type BiometricKind,
+} from '../lib/biometrics';
 import { isValidPin, pinLockoutMs, shouldRelock } from '../lib/moneyTools';
 
 type UnlockResult = 'ok' | 'wrong' | 'locked';
+
+export interface BiometricPromptCopy {
+  promptMessage: string;
+  cancelLabel: string;
+  fallbackLabel: string;
+}
 
 interface PinLockValue {
   /** True once the stored PIN (if any) has been read for the signed-in person. */
@@ -14,11 +26,16 @@ interface PinLockValue {
   locked: boolean;
   /** Milliseconds until another attempt is allowed after too many mistakes; 0 when free to try. */
   waitMs: number;
+  biometricAvailable: boolean;
+  biometricKind: BiometricKind;
+  biometricEnabled: boolean;
   setPin: (pin: string) => Promise<void>;
   /** Checks a PIN without unlocking, e.g. before turning the lock off. */
   verifyPin: (pin: string) => Promise<boolean>;
   disablePin: () => Promise<void>;
   unlock: (pin: string) => Promise<UnlockResult>;
+  setBiometricEnabled: (next: boolean, prompt: BiometricPromptCopy) => Promise<boolean>;
+  unlockWithBiometric: (prompt: BiometricPromptCopy) => Promise<BiometricAuthResult>;
   /** Forgot the PIN: wipes it from this device; the caller then signs out. */
   forgetPin: () => Promise<void>;
 }
@@ -26,12 +43,15 @@ interface PinLockValue {
 const noop = async () => {};
 const PinLockContext = createContext<PinLockValue>({
   ready: true, enabled: false, locked: false, waitMs: 0,
-  setPin: noop, verifyPin: async () => false, disablePin: noop, unlock: async () => 'ok', forgetPin: noop,
+  biometricAvailable: false, biometricKind: 'biometric', biometricEnabled: false,
+  setPin: noop, verifyPin: async () => false, disablePin: noop, unlock: async () => 'ok',
+  setBiometricEnabled: async () => false, unlockWithBiometric: async () => 'failed', forgetPin: noop,
 });
 
 export const usePinLock = () => useContext(PinLockContext);
 
 const storageKey = (uid: string) => `uangq_pin_v1:${uid}`;
+const biometricKey = (uid: string) => `uangq_biometric_v1:${uid}`;
 
 interface StoredPin { salt: string; hash: string }
 
@@ -47,6 +67,9 @@ export function PinLockProvider({ children }: { children: React.ReactNode }) {
   const [stored, setStored] = useState<StoredPin | null>(null);
   const [ready, setReady] = useState(false);
   const [locked, setLocked] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricKind, setBiometricKind] = useState<BiometricKind>('biometric');
+  const [biometricEnabled, setBiometricEnabledState] = useState(false);
   const [waitUntil, setWaitUntil] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const failed = useRef(0);
@@ -59,11 +82,16 @@ export function PinLockProvider({ children }: { children: React.ReactNode }) {
     if (!userId) {
       setStored(null);
       setLocked(false);
+      setBiometricEnabledState(false);
       setReady(true);
       return;
     }
     setReady(false);
-    AsyncStorage.getItem(storageKey(userId)).then((raw) => {
+    Promise.all([
+      AsyncStorage.getItem(storageKey(userId)),
+      AsyncStorage.getItem(biometricKey(userId)),
+      getBiometricAvailability(),
+    ]).then(([raw, bioRaw, bioInfo]) => {
       if (!active) return;
       let parsed: StoredPin | null = null;
       try {
@@ -72,11 +100,17 @@ export function PinLockProvider({ children }: { children: React.ReactNode }) {
       } catch {
         parsed = null;
       }
+      setBiometricAvailable(bioInfo.available);
+      setBiometricKind(bioInfo.kind);
+      setBiometricEnabledState(parsed !== null && bioRaw === '1');
       setStored(parsed);
       setLocked(parsed !== null); // A saved PIN means the app opens locked.
       setReady(true);
     }).catch(() => {
       if (!active) return;
+      setBiometricAvailable(false);
+      setBiometricKind('biometric');
+      setBiometricEnabledState(false);
       setStored(null);
       setLocked(false);
       setReady(true);
@@ -125,10 +159,41 @@ export function PinLockProvider({ children }: { children: React.ReactNode }) {
 
   const disablePin = useCallback(async () => {
     if (!userId) return;
-    await AsyncStorage.removeItem(storageKey(userId));
+    await Promise.all([
+      AsyncStorage.removeItem(storageKey(userId)),
+      AsyncStorage.removeItem(biometricKey(userId)),
+    ]);
     setStored(null);
+    setBiometricEnabledState(false);
     setLocked(false);
   }, [userId]);
+
+  const setBiometricEnabled = useCallback(async (next: boolean, prompt: BiometricPromptCopy) => {
+    if (!userId || !stored || !biometricAvailable) return false;
+    if (next) {
+      const result = await authenticateBiometric(prompt);
+      if (result !== 'ok') return false;
+      await AsyncStorage.setItem(biometricKey(userId), '1');
+      setBiometricEnabledState(true);
+      return true;
+    }
+    await AsyncStorage.removeItem(biometricKey(userId));
+    setBiometricEnabledState(false);
+    return true;
+  }, [userId, stored, biometricAvailable]);
+
+  const unlockWithBiometric = useCallback(async (prompt: BiometricPromptCopy): Promise<BiometricAuthResult> => {
+    if (!stored || !biometricAvailable || !biometricEnabled) return 'failed';
+    const result = await authenticateBiometric(prompt);
+    if (result === 'ok') {
+      failed.current = 0;
+      leftAt.current = null;
+      setWaitUntil(0);
+      setLocked(false);
+      return 'ok';
+    }
+    return result;
+  }, [stored, biometricAvailable, biometricEnabled]);
 
   const unlock = useCallback(async (pin: string): Promise<UnlockResult> => {
     if (Date.now() < waitUntil) return 'locked';
@@ -151,12 +216,21 @@ export function PinLockProvider({ children }: { children: React.ReactNode }) {
     enabled: stored !== null,
     locked: stored !== null && locked,
     waitMs: Math.max(0, waitUntil - now),
+    biometricAvailable,
+    biometricKind,
+    biometricEnabled: stored !== null && biometricEnabled,
     setPin,
     verifyPin,
     disablePin,
     unlock,
+    setBiometricEnabled,
+    unlockWithBiometric,
     forgetPin: disablePin,
-  }), [ready, stored, locked, waitUntil, now, setPin, verifyPin, disablePin, unlock]);
+  }), [
+    ready, stored, locked, waitUntil, now,
+    biometricAvailable, biometricKind, biometricEnabled,
+    setPin, verifyPin, disablePin, unlock, setBiometricEnabled, unlockWithBiometric,
+  ]);
 
   return <PinLockContext.Provider value={value}>{children}</PinLockContext.Provider>;
 }

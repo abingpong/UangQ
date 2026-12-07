@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import {
-  ArrowLeftRight, Check, ChevronDown, ChevronRight, ChevronUp, Compass, Globe, HandCoins,
-  KeyRound, Layers, Lock, LogOut, MessageSquarePlus, Palette, PenTool, Pencil, PiggyBank, Repeat,
-  RotateCcw, Smile, Tags, Target, Wallet,
+  ArrowLeftRight, Check, ChevronDown, ChevronRight, ChevronUp, Compass, Fingerprint, Globe, HandCoins,
+  KeyRound, Layers, Lock, LogOut, MessageSquarePlus, Palette, PenTool, Pencil, PiggyBank, RefreshCw, Repeat,
+  RotateCcw, ScanFace, Smile, Tags, Target, Wallet,
 } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -28,6 +28,7 @@ import {
 import type { ThemeStyle, ThemeType } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { useTour } from '../context/TourContext';
+import { applyNativeUpdate, checkAndFetchNativeUpdate } from '../lib/nativeUpdate';
 import { MAX_NAME_LENGTH, cleanName, saveProfile } from '../lib/profile';
 import { readableOnColor, resolveThemeColors } from '../lib/themeStyles';
 import type { RootStackParamList } from '../navigation/AppNavigator';
@@ -47,9 +48,10 @@ export default function SettingsScreen({ navigation }: Props) {
   const { language, setLanguage, t } = useLanguage();
   const { showToast } = useToast();
   const { startTour } = useTour();
-  const { enabled: pinEnabled } = usePinLock();
+  const { enabled: pinEnabled, biometricAvailable, biometricKind, biometricEnabled, setBiometricEnabled } = usePinLock();
   const [pinMode, setPinMode] = useState<PinSetupMode | null>(null);
   const [pinMessage, setPinMessage] = useState('');
+  const [bioBusy, setBioBusy] = useState(false);
   const userId = user?.id;
   const savedName = profile?.name ?? '';
   const [draft, setDraft] = useState(savedName);
@@ -63,6 +65,7 @@ export default function SettingsScreen({ navigation }: Props) {
   const [pageError, setPageError] = useState('');
   const [leaving, setLeaving] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const operation = useRef(false);
 
   useEffect(() => {
@@ -489,6 +492,49 @@ export default function SettingsScreen({ navigation }: Props) {
               <Text style={description}>
                 {pinEnabled ? t('account_pinActiveDesc') : t('account_pinInactiveDesc')}
               </Text>
+              {pinEnabled && biometricAvailable && (
+                <View style={[styles.biometricRow, { borderColor: colors.border, backgroundColor: colors.bgInput }]}>
+                  <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}>
+                    {biometricKind === 'face'
+                      ? <ScanFace size={17} color={colors.accent} />
+                      : <Fingerprint size={17} color={colors.accent} />}
+                  </View>
+                  <View style={styles.rowText}>
+                    <Text style={[styles.rowTitle, { color: colors.textPrimary, fontFamily: colors.fontSemibold }]}>
+                      {t('account_biometricTitle')}
+                    </Text>
+                    <Text style={description}>{t('account_biometricDesc')}</Text>
+                  </View>
+                  <Switch
+                    accessibilityLabel={t('account_biometricTitle')}
+                    value={biometricEnabled}
+                    disabled={busy || bioBusy}
+                    trackColor={{ false: colors.border, true: colors.accent }}
+                    thumbColor={colors.onAccent}
+                    onValueChange={async (next) => {
+                      if (bioBusy) return;
+                      setBioBusy(true);
+                      setPinMessage('');
+                      try {
+                        const ok = await setBiometricEnabled(next, {
+                          promptMessage: t('pin_biometricPrompt'),
+                          cancelLabel: t('pin_biometricCancel'),
+                          fallbackLabel: t('pin_biometricFallback'),
+                        });
+                        if (ok) {
+                          const msg = next ? t('account_biometricEnabled') : t('account_biometricDisabled');
+                          setPinMessage(msg);
+                          showToast(msg);
+                        } else {
+                          setPinMessage(t('account_biometricFailed'));
+                        }
+                      } finally {
+                        setBioBusy(false);
+                      }
+                    }}
+                  />
+                </View>
+              )}
               {!!pinMessage && <Text accessibilityLiveRegion="polite" style={[description, { color: colors.green }]}>{pinMessage}</Text>}
               <View style={styles.inlineActions}>
                 {pinEnabled ? (
@@ -508,6 +554,34 @@ export default function SettingsScreen({ navigation }: Props) {
         <Text accessibilityRole="header" style={[styles.groupTitle, { color: colors.textSecondary, fontFamily: colors.fontBold }]}>{t('account_security')}</Text>
         <Card padded={false}>
           <MenuRow icon={MessageSquarePlus} title={t('account_feedbackTitle')} subtitle={t('account_feedbackDesc')} onPress={() => navigation.navigate('Feedback')} />
+          {Platform.OS !== 'web' && (
+            <MenuRow
+              icon={RefreshCw}
+              title={t('account_checkUpdateTitle')}
+              subtitle={checkingUpdate ? t('account_updateChecking') : t('account_checkUpdateDesc')}
+              topBorder
+              disabled={busy || checkingUpdate}
+              onPress={async () => {
+                if (checkingUpdate) return;
+                setCheckingUpdate(true);
+                try {
+                  const status = await checkAndFetchNativeUpdate();
+                  if (status === 'downloaded') {
+                    showToast(t('account_updateReady'));
+                    await applyNativeUpdate();
+                  } else if (status === 'up-to-date') {
+                    showToast(t('account_updateLatest'));
+                  } else if (status === 'unsupported') {
+                    showToast(t('account_updateUnsupported'));
+                  } else {
+                    showToast(t('account_updateError'), 'error');
+                  }
+                } finally {
+                  setCheckingUpdate(false);
+                }
+              }}
+            />
+          )}
           <MenuRow
             icon={Compass}
             title={t('account_tourTitle')}
@@ -626,4 +700,14 @@ const styles = StyleSheet.create({
   hexRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   hexSwatch: { width: 36, height: 36, borderRadius: 10, borderWidth: 1.5 },
   hexInput: { flex: 1, minWidth: 0, letterSpacing: 0.6 },
+  biometricRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    minHeight: 56,
+  },
 });

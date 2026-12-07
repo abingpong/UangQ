@@ -16,9 +16,15 @@ import PinLockOverlay from './components/PinLockOverlay';
 import { ThemeBackdrop } from './components/ThemeBackdrop';
 import ToastBanner from './components/ToastBanner';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
+import {
+  applyNativeUpdate,
+  checkAndFetchNativeUpdate,
+  isNativeUpdateSupported,
+  shouldThrottleUpdateCheck,
+} from './lib/nativeUpdate';
 import { isNewVersionAvailable } from './lib/webUpdate';
 import AppNavigator from './navigation/AppNavigator';
-import { View, StyleSheet, Platform, useWindowDimensions } from 'react-native';
+import { AppState, View, StyleSheet, Platform, useWindowDimensions } from 'react-native';
 
 export default function App() {
   const [fontsLoaded, fontError] = useFonts({
@@ -115,6 +121,43 @@ function WebUpdateWatcher() {
   return null;
 }
 
+function NativeUpdateWatcher() {
+  const { showToast } = useToast();
+  const { t } = useLanguage();
+  const notifiedRef = useRef(false);
+  const lastCheckRef = useRef(0);
+
+  useEffect(() => {
+    if (!isNativeUpdateSupported()) return;
+
+    const runCheck = async () => {
+      if (notifiedRef.current) return;
+      const now = Date.now();
+      if (shouldThrottleUpdateCheck(lastCheckRef.current, now)) return;
+      lastCheckRef.current = now;
+      const status = await checkAndFetchNativeUpdate();
+      if (status === 'downloaded' && !notifiedRef.current) {
+        notifiedRef.current = true;
+        showToast(t('update_available'), 'info', {
+          label: t('update_reload'),
+          onPress: () => { void applyNativeUpdate(); },
+        });
+      }
+    };
+
+    const timer = setTimeout(() => { void runCheck(); }, 4000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void runCheck();
+    });
+    return () => {
+      clearTimeout(timer);
+      sub.remove();
+    };
+  }, [showToast, t]);
+
+  return null;
+}
+
 function AppFrame({ fontsReady }: { fontsReady: boolean }) {
   const { colors, themeStyle } = useTheme();
   const { width } = useWindowDimensions();
@@ -152,6 +195,7 @@ function AppFrame({ fontsReady }: { fontsReady: boolean }) {
                 <PinLockOverlay />
                 <ToastBanner />
                 <WebUpdateWatcher />
+                <NativeUpdateWatcher />
                 <StatusBar style={colors.statusBarStyle} />
               </PinLockProvider>
             </AuthProvider>

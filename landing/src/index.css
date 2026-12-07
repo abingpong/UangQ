@@ -1,0 +1,134 @@
+@import "tailwindcss";
+
+:root {
+  /* Exact UangQ DESIGN.md tokens */
+  --bg-page: #ffffff;
+  --bg-ground: #f3f3fa;
+  --bg-subtle: #f5f5fb;
+  --bg-tint: #f6f4ff;
+  --bg-surface: #ffffff;
+  --border-subtle: #e4e3f0;
+
+  --text-primary: #16162e;
+  --text-secondary: #55556e;
+  --text-muted: #767690;
+
+  --brand-primary: #5b47e0;
+  --brand-primary-hover: #4b38cc;
+  --brand-deep: #3727a6;
+  --brand-soft: #ece9fd;
+
+  --accent-food: #f97316;
+  --accent-receipt: #047857;
+  --accent-transport: #2563eb;
+  --accent-expense: #dc2626;
+
+  --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@layer base {
+  html {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    overflow-x: clip;
+    caret-color: var(--brand-primary);
+  }
+
+  ::selection {
+    background-color: var(--brand-soft);
+    color: var(--text-primary);
+  }
+
+  a {
+    text-underline-offset: 4px;
+  }
+
+  a:focus-visible,
+  button:focus-visible {
+    outline: 2px solid var(--brand-primary);
+    outline-offset: 3px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-hand {
+  font-family: 'Patrick Hand', cursive;
+}
+
+/* Smooth exponential scroll reveal */
+.reveal {
+  opacity: 0;
+  transform: translate3d(0, 24px, 0);
+  will-change: opacity, transform;
+  transition:
+    opacity 900ms var(--ease-expo),
+    transform 980ms var(--ease-expo);
+  transition-delay: var(--delay, 0ms);
+}
+
+.reveal-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+/* 5-phone fan staggered entrance */
+.fan-phone {
+  opacity: 0;
+  transform: translateX(var(--fan-from-x, 0px)) translateY(28px) scale(0.92);
+  transition:
+    opacity 820ms var(--ease-expo),
+    transform 920ms var(--ease-expo),
+    box-shadow 360ms var(--ease-expo);
+  transition-delay: var(--delay, 0ms);
+}
+
+.fan-visible .fan-phone {
+  opacity: 1;
+  transform: translateX(0) translateY(var(--fan-y, 0px)) scale(1);
+}
+
+@media (hover: hover) {
+  .fan-visible .fan-phone:hover {
+    transform: translateX(0) translateY(calc(var(--fan-y, 0px) - 8px)) scale(1.015);
+  }
+}
+
+/* Hide mobile carousel scrollbar cleanly */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal,
+  .fan-phone {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+  .fan-visible .fan-phone {
+    transform: translateY(var(--fan-y, 0px));
+  }
+}

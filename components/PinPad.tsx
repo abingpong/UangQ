@@ -12,13 +12,20 @@ const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'] as co
  * Six-dot PIN entry with an on-screen keypad (and the hardware keyboard on the web).
  * `onComplete` gets the six digits and returns an error message to show, or null when accepted.
  */
-export default function PinPad({ title, subtitle, onComplete, disabled, notice, children }: {
+export default function PinPad({ title, subtitle, onComplete, disabled, notice, leftAction, children }: {
   title: string;
   subtitle?: string;
   onComplete: (pin: string) => Promise<string | null>;
   disabled?: boolean;
   /** Extra line under the dots, e.g. a lockout countdown. */
   notice?: string;
+  /** Optional quick action rendered in the bottom-left keypad slot (e.g. biometric unlock). */
+  leftAction?: {
+    icon: React.ReactNode;
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  };
   children?: React.ReactNode;
 }) {
   const { colors } = useTheme();
@@ -108,7 +115,28 @@ export default function PinPad({ title, subtitle, onComplete, disabled, notice, 
       </Text>
       <View style={styles.pad}>
         {KEYS.map((key, index) => (
-          key === '' ? <View key={`gap-${index}`} style={styles.key} /> : (
+          key === '' ? (
+            leftAction ? (
+              <Pressable
+                key={`action-${index}`}
+                accessibilityRole="button"
+                accessibilityLabel={leftAction.label}
+                disabled={busy || disabled || leftAction.disabled}
+                onPress={leftAction.onPress}
+                style={({ pressed }) => [
+                  styles.key,
+                  {
+                    backgroundColor: pressed ? colors.accentSoft : 'transparent',
+                    opacity: busy || disabled || leftAction.disabled ? 0.5 : 1,
+                  },
+                ]}
+              >
+                {leftAction.icon}
+              </Pressable>
+            ) : (
+              <View key={`gap-${index}`} style={styles.key} />
+            )
+          ) : (
             <Pressable
               key={key}
               accessibilityRole="button"
