@@ -19,6 +19,7 @@ export interface ReceiptImage {
   uri: string;
   width: number;
   height: number;
+  rotation?: 0 | 90 | 180 | 270;
 }
 
 /** Opens the browser image/camera picker synchronously within a tap gesture. */
@@ -89,14 +90,22 @@ async function webReceiptPayload(asset: ReceiptImage): Promise<CapturePayload> {
     const srcW = img.naturalWidth || asset.width || RECEIPT_MAX_EDGE;
     const srcH = img.naturalHeight || asset.height || RECEIPT_MAX_EDGE;
     const scale = Math.min(1, RECEIPT_MAX_EDGE / Math.max(srcW, srcH));
-    const targetW = Math.max(1, Math.round(srcW * scale));
-    const targetH = Math.max(1, Math.round(srcH * scale));
+    const drawW = Math.max(1, Math.round(srcW * scale));
+    const drawH = Math.max(1, Math.round(srcH * scale));
+    const rotation = asset.rotation ?? 0;
+    const isQuarterTurn = rotation === 90 || rotation === 270;
     const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
+    canvas.width = isQuarterTurn ? drawH : drawW;
+    canvas.height = isQuarterTurn ? drawW : drawH;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas tidak tersedia.');
-    ctx.drawImage(img, 0, 0, targetW, targetH);
+    if (rotation) {
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      ctx.rotate((rotation * Math.PI) / 180);
+      ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+    } else {
+      ctx.drawImage(img, 0, 0, drawW, drawH);
+    }
     const blob = await canvasToBlob(canvas, 'image/jpeg', 0.72);
     if (blob) {
       const data = await blobToBase64(blob);
@@ -126,9 +135,15 @@ export async function receiptPayload(asset: ReceiptImage): Promise<CapturePayloa
   if (Platform.OS === 'web') return webReceiptPayload(asset);
   const { ImageManipulator, SaveFormat } = await import('expo-image-manipulator');
   const context = ImageManipulator.manipulate(asset.uri);
+  const rotation = asset.rotation ?? 0;
+  if (rotation) {
+    context.rotate(rotation);
+  }
   const longest = Math.max(asset.width, asset.height);
   if (longest > RECEIPT_MAX_EDGE) {
-    context.resize(asset.width >= asset.height ? { width: RECEIPT_MAX_EDGE } : { height: RECEIPT_MAX_EDGE });
+    const isQuarterTurn = rotation === 90 || rotation === 270;
+    const targetByWidth = isQuarterTurn ? asset.height >= asset.width : asset.width >= asset.height;
+    context.resize(targetByWidth ? { width: RECEIPT_MAX_EDGE } : { height: RECEIPT_MAX_EDGE });
   }
   const image = await context.renderAsync();
   const result = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.72, base64: true });
@@ -160,7 +175,9 @@ export async function voicePayload(uri: string): Promise<CapturePayload> {
     const mimeType = blob.type?.trim() || fallbackAudioMime();
     return { mimeType, data: await blobToBase64(blob) };
   }
-  return { mimeType: 'audio/mp4', data: await new File(uri).base64() };
+  const data = await new File(uri).base64();
+  if (!data) throw new Error('Rekaman kosong. Coba bicara lebih dekat ke mikrofon.');
+  return { mimeType: 'audio/mp4', data };
 }
 
 function thinkingConfigFor(modelName: string, kind: 'receipt' | 'voice'): ThinkingConfig | undefined {

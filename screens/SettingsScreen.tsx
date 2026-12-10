@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Directory, File, Paths } from 'expo-file-system';
+import { isAvailableAsync, shareAsync } from 'expo-sharing';
+import { randomUUID } from 'expo-crypto';
 import {
-  ArrowLeftRight, Check, ChevronDown, ChevronRight, ChevronUp, Compass, Fingerprint, Globe, HandCoins,
+  ArrowLeftRight, Bell, Check, ChevronDown, ChevronRight, ChevronUp, Compass, Database, Download, EyeOff, Fingerprint, Globe, HandCoins,
   KeyRound, Layers, Lock, LogOut, MessageSquarePlus, Palette, PenTool, Pencil, PiggyBank, RefreshCw, Repeat,
-  RotateCcw, ScanFace, Smile, Tags, Target, Wallet,
+  RotateCcw, ScanFace, Smile, Tags, Target, Upload, Wallet, X,
 } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -11,12 +15,16 @@ import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import type { CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { ActionButton, Card, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles } from '../components/FinanceUI';
+import ApkUpdateModal from '../components/ApkUpdateModal';
 import PinSetupModal from '../components/PinSetupModal';
 import type { PinSetupMode } from '../components/PinSetupModal';
+import { WalletChoices } from '../components/WalletChoices';
 import { useAuth } from '../context/AuthContext';
+import { useCategories } from '../context/CategoriesContext';
 import { LANGUAGE_OPTIONS, useLanguage } from '../context/LanguageContext';
 import type { LanguageCode, TranslationKey } from '../context/LanguageContext';
 import { usePinLock } from '../context/PinLockContext';
+import { usePrivacy } from '../context/PrivacyContext';
 import {
   ACCENT_PRESETS,
   DEFAULT_ACCENT_HEX,
@@ -28,11 +36,28 @@ import {
 import type { ThemeStyle, ThemeType } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { useTour } from '../context/TourContext';
-import { applyNativeUpdate, checkAndFetchNativeUpdate } from '../lib/nativeUpdate';
+import { parseTransactionsCsv, serializeBackup } from '../lib/backupParser';
+import { fetchWallets, getCachedWallets, saveTransaction } from '../lib/financeData';
+import type { Wallet as WalletModel } from '../lib/financeData';
+import { notifySuccess, tapLight } from '../lib/haptics';
+import {
+  applyNativeUpdate,
+  checkAndFetchNativeUpdate,
+  fetchLatestApkRelease,
+  getInstalledAppVersion,
+  setDismissedApkVersion,
+  shouldShowApkUpdatePrompt,
+} from '../lib/nativeUpdate';
+import type { ApkReleaseInfo } from '../lib/nativeUpdate';
 import { MAX_NAME_LENGTH, cleanName, saveProfile } from '../lib/profile';
+import { DEFAULT_REMINDER_CONFIG, REMINDER_TIMES } from '../lib/reminders';
+import type { ReminderConfig } from '../lib/reminders';
 import { readableOnColor, resolveThemeColors } from '../lib/themeStyles';
+import { fetchFullBackupData } from '../lib/toolsData';
 import type { RootStackParamList } from '../navigation/AppNavigator';
 import type { HomeStackParamList, MainTabParamList } from '../navigation/MainTabNavigator';
+
+const REMINDER_KEY = 'uangq_reminder_config';
 
 type Props = CompositeScreenProps<NativeStackScreenProps<HomeStackParamList, 'Settings'>, NativeStackScreenProps<RootStackParamList>>;
 
@@ -46,6 +71,8 @@ export default function SettingsScreen({ navigation }: Props) {
   const { user, profile, refreshProfile, signOut } = useAuth();
   const { theme, themeStyle, themeAccent, setTheme, setThemeStyle, setThemeAccent, resetThemeAccent, colors } = useTheme();
   const { language, setLanguage, t } = useLanguage();
+  const { hideOnLaunch, setHideOnLaunch } = usePrivacy();
+  const { expense: expenseCategories, income: incomeCategories } = useCategories();
   const { showToast } = useToast();
   const { startTour } = useTour();
   const { enabled: pinEnabled, biometricAvailable, biometricKind, biometricEnabled, setBiometricEnabled } = usePinLock();
@@ -59,6 +86,15 @@ export default function SettingsScreen({ navigation }: Props) {
   const [openAppearance, setOpenAppearance] = useState(false);
   const [openLanguage, setOpenLanguage] = useState(false);
   const [openPin, setOpenPin] = useState(false);
+  const [openReminder, setOpenReminder] = useState(false);
+  const [openBackup, setOpenBackup] = useState(false);
+  const [reminder, setReminder] = useState<ReminderConfig>(DEFAULT_REMINDER_CONFIG);
+  const [importOpen, setImportOpen] = useState(false);
+  const [csvText, setCsvText] = useState('');
+  const [importWallets, setImportWallets] = useState<WalletModel[]>(() => getCachedWallets(userId) ?? []);
+  const [importWalletId, setImportWalletId] = useState('');
+  const [exportingJson, setExportingJson] = useState(false);
+  const [importingCsv, setImportingCsv] = useState(false);
   const [hexDraft, setHexDraft] = useState(themeAccent);
   const [colorError, setColorError] = useState('');
   const [profileMessage, setProfileMessage] = useState('');
@@ -66,11 +102,143 @@ export default function SettingsScreen({ navigation }: Props) {
   const [leaving, setLeaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [apkUpdate, setApkUpdate] = useState<ApkReleaseInfo | null>(null);
+  const installedVersion = getInstalledAppVersion();
   const operation = useRef(false);
 
   useEffect(() => {
     setHexDraft(themeAccent);
   }, [themeAccent]);
+
+  useEffect(() => {
+    AsyncStorage.getItem(REMINDER_KEY).then((raw) => {
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw) as Partial<ReminderConfig>;
+        if (typeof parsed.enabled === 'boolean' && typeof parsed.time === 'string') {
+          setReminder({ enabled: parsed.enabled, time: parsed.time });
+        }
+      } catch {
+        // Ignore.
+      }
+    }).catch(() => {});
+  }, []);
+
+  async function saveReminder(next: ReminderConfig) {
+    setReminder(next);
+    await AsyncStorage.setItem(REMINDER_KEY, JSON.stringify(next)).catch(() => {});
+    if (next.enabled && Platform.OS === 'web' && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      void Notification.requestPermission().catch(() => {});
+    }
+  }
+
+  async function exportJsonBackup() {
+    if (!userId || exportingJson) return;
+    setExportingJson(true);
+    setPageError('');
+    try {
+      const data = await fetchFullBackupData(userId);
+      const json = serializeBackup(data);
+      const filename = `uangq-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      if (Platform.OS === 'web') {
+        const url = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.append(link);
+        try {
+          link.click();
+        } finally {
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+        notifySuccess();
+        showToast(t('settings_exportDone'));
+        return;
+      }
+      if (!(await isAvailableAsync())) {
+        setPageError('Berbagi file tidak tersedia di perangkat ini.');
+        return;
+      }
+      const folder = new Directory(Paths.cache, 'uangq-backups', String(Date.now()));
+      folder.create({ intermediates: true });
+      const file = new File(folder, filename);
+      file.create();
+      file.write(json);
+      await shareAsync(file.uri, { dialogTitle: t('settings_exportJson'), mimeType: 'application/json' });
+      notifySuccess();
+      showToast(t('settings_exportDone'));
+    } catch {
+      setPageError('Cadangan JSON gagal dibuat. Periksa koneksi lalu coba lagi.');
+    } finally {
+      setExportingJson(false);
+    }
+  }
+
+  async function openCsvImportModal() {
+    setPageError('');
+    setCsvText('');
+    setImportOpen(true);
+    if (userId) {
+      const list = await fetchWallets(userId).catch(() => importWallets);
+      setImportWallets(list);
+      const activeFirst = list.find((w) => !w.archived_at)?.id ?? '';
+      setImportWalletId((prev) => prev || activeFirst);
+    }
+  }
+
+  function pickCsvFileWeb() {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const inputEl = document.createElement('input');
+    inputEl.type = 'file';
+    inputEl.accept = '.csv,text/csv';
+    inputEl.onchange = () => {
+      const file = inputEl.files?.[0];
+      if (!file) return;
+      void file.text().then((txt) => setCsvText(txt)).catch(() => {});
+    };
+    inputEl.click();
+  }
+
+  const parsedCsv = csvText.trim()
+    ? parseTransactionsCsv(csvText, { income: incomeCategories, expense: expenseCategories })
+    : { rows: [], skipped: 0 };
+
+  async function runCsvImport() {
+    if (!userId || importingCsv || parsedCsv.rows.length === 0) return;
+    const activeWallets = importWallets.filter((w) => !w.archived_at);
+    const fallbackWallet = importWalletId || activeWallets[0]?.id || '';
+    if (!fallbackWallet) {
+      setPageError('Buat dompet aktif terlebih dahulu sebelum mengimpor.');
+      return;
+    }
+    setImportingCsv(true);
+    setPageError('');
+    try {
+      const walletByName = new Map(activeWallets.map((w) => [w.name.toLowerCase(), w.id]));
+      for (const row of parsedCsv.rows) {
+        const matchedWallet = row.walletName ? walletByName.get(row.walletName.toLowerCase()) : undefined;
+        await saveTransaction(userId, {
+          id: randomUUID(),
+          isNew: true,
+          accountId: matchedWallet ?? fallbackWallet,
+          category: row.category,
+          type: row.type,
+          amount: row.amount,
+          notes: row.notes,
+          date: row.date,
+        });
+      }
+      notifySuccess();
+      setImportOpen(false);
+      setCsvText('');
+      showToast(t('settings_importDone', { n: parsedCsv.rows.length }));
+    } catch {
+      setPageError('Sebagian impor CSV gagal. Periksa koneksi lalu coba lagi.');
+    } finally {
+      setImportingCsv(false);
+    }
+  }
 
   async function updateName() {
     if (!userId || operation.current) return;
@@ -216,6 +384,7 @@ export default function SettingsScreen({ navigation }: Props) {
   return (
     <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
       <ScreenHeader title={t('account_title')} onBack={navigation.getState().index > 0 ? () => navigation.goBack() : undefined} />
+      <KeyboardAvoidingView style={financeStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}>
       <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
         {!!pageError && <InlineNotice message={pageError} />}
 
@@ -548,6 +717,101 @@ export default function SettingsScreen({ navigation }: Props) {
               </View>
             </View>
           )}
+
+          {/* Privacy: Hide balance on launch */}
+          <View style={[styles.menuRow, divider]}>
+            <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}><EyeOff size={17} color={colors.accent} /></View>
+            <View style={styles.rowText}>
+              <Text style={rowTitleStyle}>{t('settings_privacyTitle')}</Text>
+              <Text numberOfLines={2} style={description}>{t('settings_privacyDesc')}</Text>
+            </View>
+            <Switch
+              accessibilityLabel={t('settings_hideOnLaunch')}
+              value={hideOnLaunch}
+              onValueChange={(next) => { tapLight(); void setHideOnLaunch(next); }}
+              trackColor={{ false: colors.border, true: colors.accent }}
+              thumbColor={colors.onAccent}
+            />
+          </View>
+
+          {/* Daily Reminder */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: openReminder }}
+            onPress={() => setOpenReminder((v) => !v)}
+            style={({ pressed }) => [styles.menuRow, divider, pressed && { backgroundColor: colors.bgInput }]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}><Bell size={17} color={colors.accent} /></View>
+            <View style={styles.rowText}>
+              <Text style={rowTitleStyle}>{t('settings_reminderTitle')}</Text>
+              <Text numberOfLines={1} style={description}>{reminder.enabled ? reminder.time : 'Nonaktif'}</Text>
+            </View>
+            {openReminder ? <ChevronUp size={17} color={colors.textMuted} /> : <ChevronDown size={17} color={colors.textMuted} />}
+          </Pressable>
+          {openReminder && (
+            <View style={[styles.accordionPanel, divider]}>
+              <View style={styles.switchRow}>
+                <Text style={[description, { flex: 1 }]}>{t('settings_reminderDesc')}</Text>
+                <Switch
+                  accessibilityLabel={t('settings_reminderTitle')}
+                  value={reminder.enabled}
+                  onValueChange={(enabled) => { tapLight(); void saveReminder({ ...reminder, enabled }); }}
+                  trackColor={{ false: colors.border, true: colors.accent }}
+                  thumbColor={colors.onAccent}
+                />
+              </View>
+              {reminder.enabled && (
+                <>
+                  <Text style={sublabel}>{t('settings_reminderTime')}</Text>
+                  <View style={financeStyles.choices}>
+                    {REMINDER_TIMES.map((timeVal) => (
+                      <Choice
+                        key={timeVal}
+                        label={timeVal}
+                        selected={reminder.time === timeVal}
+                        onPress={() => { tapLight(); void saveReminder({ ...reminder, time: timeVal }); }}
+                      />
+                    ))}
+                  </View>
+                </>
+              )}
+            </View>
+          )}
+
+          {/* Data Backup & CSV Import */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: openBackup }}
+            onPress={() => setOpenBackup((v) => !v)}
+            style={({ pressed }) => [styles.menuRow, divider, pressed && { backgroundColor: colors.bgInput }]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}><Database size={17} color={colors.accent} /></View>
+            <View style={styles.rowText}>
+              <Text style={rowTitleStyle}>{t('settings_backupTitle')}</Text>
+              <Text numberOfLines={1} style={description}>{t('settings_backupDesc')}</Text>
+            </View>
+            {openBackup ? <ChevronUp size={17} color={colors.textMuted} /> : <ChevronDown size={17} color={colors.textMuted} />}
+          </Pressable>
+          {openBackup && (
+            <View style={[styles.accordionPanel, divider]}>
+              <View style={styles.inlineActions}>
+                <ActionButton
+                  size="sm"
+                  variant="secondary"
+                  label={exportingJson ? t('common_processing') : t('settings_exportJson')}
+                  disabled={exportingJson}
+                  onPress={() => void exportJsonBackup()}
+                  icon={<Download size={15} color={colors.textPrimary} />}
+                />
+                <ActionButton
+                  size="sm"
+                  label={t('settings_importCsv')}
+                  onPress={() => void openCsvImportModal()}
+                  icon={<Upload size={15} color={colors.onAccent} />}
+                />
+              </View>
+            </View>
+          )}
         </Card>
 
         {/* 4. Support & Account Actions Group */}
@@ -558,13 +822,20 @@ export default function SettingsScreen({ navigation }: Props) {
             <MenuRow
               icon={RefreshCw}
               title={t('account_checkUpdateTitle')}
-              subtitle={checkingUpdate ? t('account_updateChecking') : t('account_checkUpdateDesc')}
+              subtitle={checkingUpdate ? t('account_updateChecking') : `v${installedVersion} · ${t('account_checkUpdateDesc')}`}
               topBorder
               disabled={busy || checkingUpdate}
               onPress={async () => {
                 if (checkingUpdate) return;
                 setCheckingUpdate(true);
                 try {
+                  if (Platform.OS === 'android') {
+                    const release = await fetchLatestApkRelease();
+                    if (shouldShowApkUpdatePrompt({ installedVersion, release, manual: true })) {
+                      setApkUpdate(release);
+                      return;
+                    }
+                  }
                   const status = await checkAndFetchNativeUpdate();
                   if (status === 'downloaded') {
                     showToast(t('account_updateReady'));
@@ -610,6 +881,83 @@ export default function SettingsScreen({ navigation }: Props) {
           />
         </Card>
       </ScrollView>
+      </KeyboardAvoidingView>
+      {importOpen && (
+        <Modal visible transparent animationType="fade" onRequestClose={() => !importingCsv && setImportOpen(false)}>
+          <Pressable accessibilityLabel={t('common_close')} style={styles.modalScrim} onPress={() => !importingCsv && setImportOpen(false)} />
+          <View style={styles.modalCenter} pointerEvents="box-none">
+            <View
+              accessibilityViewIsModal
+              style={[
+                styles.importDialog,
+                {
+                  backgroundColor: colors.bgModal,
+                  borderRadius: colors.cardRadius + 4,
+                  borderColor: colors.surfaceBorderWidth > 0 ? colors.surfaceBorder : colors.border,
+                  borderWidth: Math.max(1, colors.surfaceBorderWidth),
+                },
+              ]}
+            >
+              <View style={styles.profileRow}>
+                <Text accessibilityRole="header" style={[styles.profileName, { flex: 1, color: colors.textPrimary, fontFamily: colors.fontDisplay }]}>
+                  {t('settings_importCsv')}
+                </Text>
+                <Pressable accessibilityRole="button" onPress={() => !importingCsv && setImportOpen(false)} hitSlop={8} style={styles.editChip}>
+                  <X size={18} color={colors.textPrimary} />
+                </Pressable>
+              </View>
+              <Text style={description}>{t('settings_importDesc')}</Text>
+              {Platform.OS === 'web' && (
+                <ActionButton size="sm" variant="secondary" label="Pilih file .csv" onPress={pickCsvFileWeb} disabled={importingCsv} />
+              )}
+              <TextInput
+                accessibilityLabel={t('settings_importPaste')}
+                value={csvText}
+                onChangeText={setCsvText}
+                multiline
+                placeholder={'Tanggal,Dompet,Kategori,Jenis,Nominal,Catatan\n2026-12-01,BCA,Makanan & Minuman,Pengeluaran,25000,Nasi goreng'}
+                placeholderTextColor={colors.textMuted}
+                editable={!importingCsv}
+                style={[
+                  financeStyles.input,
+                  styles.csvInput,
+                  {
+                    backgroundColor: colors.bgInput,
+                    borderColor: colors.border,
+                    color: colors.textPrimary,
+                  },
+                ]}
+              />
+              {importWallets.filter((w) => !w.archived_at).length > 0 && (
+                <View style={financeStyles.field}>
+                  <Text style={sublabel}>{t('settings_importWallet')}</Text>
+                  <WalletChoices
+                    wallets={importWallets.filter((w) => !w.archived_at)}
+                    allWallets={importWallets}
+                    selectedId={importWalletId}
+                    disabled={importingCsv}
+                    onSelect={setImportWalletId}
+                  />
+                </View>
+              )}
+              {csvText.trim().length > 0 && (
+                <Text style={[description, { color: parsedCsv.rows.length > 0 ? colors.green : colors.red, fontFamily: colors.fontSemibold }]}>
+                  {parsedCsv.rows.length > 0 ? t('settings_importPreview', { n: parsedCsv.rows.length }) : t('settings_importEmpty')}
+                </Text>
+              )}
+              <View style={styles.inlineActions}>
+                <ActionButton size="sm" variant="secondary" label={t('common_cancel')} onPress={() => setImportOpen(false)} disabled={importingCsv} />
+                <ActionButton
+                  size="sm"
+                  label={importingCsv ? t('common_processing') : t('settings_importConfirm', { n: parsedCsv.rows.length })}
+                  disabled={importingCsv || parsedCsv.rows.length === 0}
+                  onPress={() => void runCsvImport()}
+                />
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
       {leaving && (
         <ConfirmDialog
           title={t('account_signOutTitle')}
@@ -621,6 +969,21 @@ export default function SettingsScreen({ navigation }: Props) {
         />
       )}
       {pinMode && <PinSetupModal mode={pinMode} onClose={() => setPinMode(null)} onDone={(message) => { setPinMode(null); setPinMessage(message); showToast(message); }} />}
+      <ApkUpdateModal
+        visible={Boolean(apkUpdate)}
+        currentVersion={installedVersion}
+        release={apkUpdate}
+        onDownload={() => {
+          if (!apkUpdate) return;
+          void Linking.openURL(apkUpdate.downloadUrl).catch(() => {
+            showToast(t('apk_updateOpenFailed'), 'error');
+          });
+        }}
+        onDismiss={() => {
+          if (apkUpdate) void setDismissedApkVersion(apkUpdate.version);
+          setApkUpdate(null);
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -672,7 +1035,7 @@ const styles = StyleSheet.create({
   avatar: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontSize: 16 },
   profileName: { fontSize: 15.5 },
-  editChip: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  editChip: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   nameEditor: { gap: 8, paddingTop: 10 },
   inlineActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' },
   groupTitle: { fontSize: 12.5, paddingHorizontal: 4, marginTop: 2 },
@@ -693,10 +1056,10 @@ const styles = StyleSheet.create({
   styleCheck: { marginLeft: 'auto', width: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   styleLabel: { fontSize: 12, textAlign: 'center' },
   colorHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
-  resetBtn: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 26 },
+  resetBtn: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 36, paddingHorizontal: 6 },
   resetText: { fontSize: 12 },
   presetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
-  presetCircle: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  presetCircle: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   hexRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   hexSwatch: { width: 36, height: 36, borderRadius: 10, borderWidth: 1.5 },
   hexInput: { flex: 1, minWidth: 0, letterSpacing: 0.6 },
@@ -710,4 +1073,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     minHeight: 56,
   },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  modalScrim: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(14,12,40,0.5)' },
+  modalCenter: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 18 },
+  importDialog: { width: '100%', maxWidth: 400, padding: 18, gap: 10, shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 20, shadowOffset: { width: 0, height: 10 }, elevation: 10 },
+  csvInput: { minHeight: 110, textAlignVertical: 'top' },
 });

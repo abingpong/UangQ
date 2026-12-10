@@ -14,8 +14,9 @@ import { useTheme } from '../context/ThemeContext';
 import type { ThemeColors } from '../context/ThemeContext';
 import { useTour } from '../context/TourContext';
 import type { TourTarget } from '../context/TourContext';
+import { tapLight } from '../lib/haptics';
 
-const HIDDEN_ON = ['TransactionForm', 'Accounts', 'Transfer', 'Budgets', 'Goals', 'Debts', 'Categories', 'Feedback'];
+const HIDDEN_ON = ['TransactionForm', 'Accounts', 'Transfer', 'Budgets', 'Goals', 'Debts', 'Recurring', 'Categories', 'Feedback'];
 const PILL_HEIGHT = 62;
 const PILL_RADIUS = 22;
 const HEADROOM = 20;
@@ -272,7 +273,7 @@ export default function AnimatedTabBar({ state, navigation, fanOpen, onToggleFan
                       accessibilityRole="button"
                       accessibilityLabel={fanOpen ? 'Tutup menu catat transaksi' : t('tab_record')}
                       accessibilityHint="Pilih rekam suara, foto nota, atau tulis manual"
-                      onPress={onToggleFan}
+                      onPress={() => { tapLight(); onToggleFan(); }}
                       style={({ pressed }) => [
                         styles.plusBtn,
                         !fanOpen && {
@@ -303,6 +304,7 @@ export default function AnimatedTabBar({ state, navigation, fanOpen, onToggleFan
             const Icon = meta.icon;
 
             const onPress = () => {
+              tapLight();
               if (fanOpen) onToggleFan();
               const event = navigation.emit({
                 type: 'tabPress',

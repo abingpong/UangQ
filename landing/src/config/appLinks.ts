@@ -10,4 +10,4 @@ const envApkVersion = (import.meta.env.VITE_APK_VERSION as string | undefined)?.
  */
 export const APK_DOWNLOAD_URL = envApkUrl && envApkUrl.length > 0 ? envApkUrl : '/downloads/uangq.apk';
 export const APK_FILE_NAME = 'UangQ-Android.apk';
-export const APK_VERSION_LABEL = envApkVersion && envApkVersion.length > 0 ? envApkVersion : 'v1.0.0';
+export const APK_VERSION_LABEL = envApkVersion && envApkVersion.length > 0 ? envApkVersion : 'v1.1.1';

@@ -43,6 +43,8 @@ export interface ThemeColors {
   tabInactive: string;
   greenBg: string;
   redBg: string;
+  warning: string;
+  warningBg: string;
   dark: boolean;
   statusBarStyle: 'light' | 'dark';
 
@@ -167,6 +169,8 @@ export function resolveThemeColors(
   const red = isDark ? '#FF7F8A' : '#D02F3C';
   const greenBg = isDark ? '#16301F' : '#E6F6EC';
   const redBg = isDark ? '#3A1A22' : '#FDECEE';
+  const warning = isDark ? '#FBBF24' : '#D97706';
+  const warningBg = isDark ? 'rgba(251, 191, 36, 0.16)' : 'rgba(217, 119, 6, 0.14)';
 
   switch (style) {
     case 'handwritten': {
@@ -208,6 +212,8 @@ export function resolveThemeColors(
         red: isDark ? '#F08B8B' : '#B83333',
         greenBg: isDark ? '#1F3527' : '#DCF5E6',
         redBg: isDark ? '#3A2121' : '#FCE3E3',
+        warning: isDark ? '#FBBF24' : '#B45309',
+        warningBg: isDark ? 'rgba(251, 191, 36, 0.16)' : 'rgba(217, 119, 6, 0.14)',
         border: isDark ? '#665E52' : '#1F1D1A',
         surfaceBorder: isDark ? '#E4DCCE' : '#1F1D1A',
         surfaceBorderWidth: 1.75,
@@ -259,6 +265,8 @@ export function resolveThemeColors(
         red: isDark ? '#FF6B81' : '#E11D48',
         greenBg: isDark ? '#143322' : '#E5FAEF',
         redBg: isDark ? '#3F1624' : '#FFE8EE',
+        warning,
+        warningBg,
         border: isDark ? '#090714' : '#18181B',
         surfaceBorder: isDark ? '#090714' : '#18181B',
         surfaceBorderWidth: 2.5,
@@ -312,6 +320,8 @@ export function resolveThemeColors(
         red,
         greenBg,
         redBg,
+        warning,
+        warningBg,
         border: isDark ? '#2B2B42' : '#E7E7F1',
         surfaceBorder: isDark ? '#2B2B42' : '#E7E7F1',
         surfaceBorderWidth: 0,

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildReport,
+  canAdvanceReportPeriod,
   getCustomReportRange,
   getReportRange,
   readReportPages,
@@ -98,4 +99,13 @@ test('cursor pagination reads short pages and stops on an empty page', async () 
   });
   assert.deepEqual(fetched, [undefined, 'b', 'c']);
   assert.deepEqual(results.map(({ id }) => id), ['a', 'b', 'c']);
+});
+
+test('prevents advancing past the current period', () => {
+  const now = new Date(2026, 11, 9, 12);
+  const currentMonth = getReportRange('monthly', now);
+  const prevMonth = shiftReportRange('monthly', currentMonth, -1);
+  assert.equal(canAdvanceReportPeriod('monthly', currentMonth, now), false);
+  assert.equal(canAdvanceReportPeriod('monthly', prevMonth, now), true);
+  assert.equal(canAdvanceReportPeriod('custom', currentMonth, now), false);
 });

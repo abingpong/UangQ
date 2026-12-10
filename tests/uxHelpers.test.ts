@@ -4,9 +4,11 @@ import {
   addQuickRupiah,
   appendThousands,
   buildSmartAlerts,
+  computeSafeToSpend,
   formatLiveRupiahInput,
   frequentCategories,
   summarizeDayNet,
+  summarizeFilteredTransactions,
 } from '../lib/uxHelpers.ts';
 
 test('formats live Rupiah typing and handles quick additions cleanly', () => {
@@ -69,4 +71,24 @@ test('ranks frequent categories within available list', () => {
     frequentCategories(txs, 'expense', ['Makanan & Minuman', 'Transportasi', 'Kopi']),
     ['Kopi', 'Makanan & Minuman', 'Transportasi'],
   );
+});
+
+test('computes safe-to-spend insight and filtered transaction summary', () => {
+  const insight = computeSafeToSpend({
+    budgets: [{ category: 'Makan', limit: 1_500_000 }],
+    spending: { Makan: 900_000 },
+    monthIncome: 5_000_000,
+    monthExpense: 900_000,
+    now: new Date(2026, 11, 20), // Dec has 31 days -> 12 days left (20..31)
+  });
+  assert.ok(insight);
+  assert.equal(insight.daysLeft, 12);
+  assert.equal(insight.remainingPool, 600_000);
+  assert.equal(insight.dailyLimit, 50_000);
+
+  const summary = summarizeFilteredTransactions([
+    { amount: 100_000, categories: { type: 'income' } },
+    { amount: 35_000, categories: { type: 'expense' } },
+  ]);
+  assert.deepEqual(summary, { count: 2, income: 100_000, expense: 35_000, net: 65_000 });
 });

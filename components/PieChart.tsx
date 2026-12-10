@@ -3,6 +3,7 @@ import { Animated, PanResponder, Platform, StyleSheet, Text, View } from 'react-
 import Svg, { Circle, G, Path } from 'react-native-svg';
 import { fonts } from '../constants/type';
 import { useTheme } from '../context/ThemeContext';
+import { tapSelection } from '../lib/haptics';
 import { hitTestPieSlice } from '../lib/pieGeometry';
 
 export interface PieSlice {
@@ -223,6 +224,9 @@ export const PieChart = memo(function PieChart({
   });
 
   const emitSelection = (nextIndex: number | null) => {
+    if (nextIndex !== gestureState.current.lastEmitted && nextIndex !== null) {
+      tapSelection();
+    }
     gestureState.current.lastEmitted = nextIndex;
     if (onChangeRef.current) {
       onChangeRef.current(nextIndex);

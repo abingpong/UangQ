@@ -3,11 +3,12 @@ import { AccessibilityInfo, Animated, Easing, Platform, Pressable, StyleSheet, T
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
-import { Camera, Mic, PenLine, Plus } from 'lucide-react-native';
+import { Camera, ImageUp, Mic, PenLine, Plus } from 'lucide-react-native';
 import { fonts, radius } from '../constants/type';
 import { useLanguage } from '../context/LanguageContext';
 import type { TranslationKey } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { tapLight } from '../lib/haptics';
 import type { CaptureChoice } from './CaptureSheet';
 
 interface BranchSpec {
@@ -156,7 +157,7 @@ export default function CaptureFan({ visible, onClose, onChoose }: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t(branch.key)}
-                onPress={() => onChoose(branch.choice)}
+                onPress={() => { tapLight(); onChoose(branch.choice); }}
                 style={({ pressed }) => [
                   styles.branchTouch,
                   { transform: [{ scale: pressed ? 0.92 : 1 }] },
@@ -214,6 +215,35 @@ export default function CaptureFan({ visible, onClose, onChoose }: {
             </Animated.View>
           );
         })}
+
+        {/* Compact quick pill for Galeri without cluttering the 3 primary branches */}
+        <Animated.View
+          style={[
+            styles.galleryWrap,
+            {
+              opacity: backdrop,
+              transform: [{ translateY: backdrop.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }],
+            },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('qc_uploadGallery')}
+            onPress={() => { tapLight(); onChoose('library'); }}
+            style={({ pressed }) => [
+              styles.galleryPill,
+              {
+                backgroundColor: pressed ? colors.accentSoft : colors.bgModal,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            <ImageUp size={15} color={colors.accent} />
+            <Text style={[styles.galleryText, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>
+              {t('qc_uploadGallery')}
+            </Text>
+          </Pressable>
+        </Animated.View>
 
         {/* Centre close anchor ("×") sitting right over the elevated centre notch bubble */}
         <Pressable
@@ -329,6 +359,31 @@ const styles = StyleSheet.create({
   labelText: {
     fontFamily: fonts.bold,
     fontSize: 12,
+  },
+  galleryWrap: {
+    position: 'absolute',
+    bottom: CANVAS_H + 4,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+  },
+  galleryPill: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: radius.chip,
+    borderWidth: 1,
+    shadowColor: '#0E0C28',
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  galleryText: {
+    fontSize: 12.5,
   },
   anchorBtn: {
     position: 'absolute',

@@ -3,7 +3,7 @@ import {
 } from 'firebase/firestore';
 import type { DocumentData } from 'firebase/firestore';
 import { requireDb } from './firebase';
-import { StaleDataError, invalidateFinanceCache, saveTransaction } from './financeData';
+import { StaleDataError, fetchAllTransactions, fetchWallets, invalidateFinanceCache, saveTransaction } from './financeData';
 import type { Transaction, TransactionKind } from './financeData';
 import { SETTLE_CATEGORY, settlementType } from './moneyTools';
 import type { DebtKind } from './moneyTools';
@@ -198,6 +198,41 @@ export async function adjustGoalSaved(uid: string, id: string, delta: number) {
   });
 }
 
+export async function updateGoal(
+  uid: string,
+  id: string,
+  patch: { name: string; target: number; deadline: Date | null },
+) {
+  await updateDoc(doc(col(uid, 'goals'), id), {
+    name: patch.name,
+    target: patch.target,
+    deadline: patch.deadline ? Timestamp.fromDate(patch.deadline) : null,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function adjustGoalWithOptionalWallet(
+  uid: string,
+  goal: Pick<Goal, 'id' | 'name'>,
+  delta: number,
+  txId: string,
+  walletId?: string | null,
+) {
+  await adjustGoalSaved(uid, goal.id, delta);
+  if (walletId && delta !== 0) {
+    await saveTransaction(uid, {
+      id: txId,
+      isNew: true,
+      accountId: walletId,
+      category: 'Lainnya',
+      type: delta > 0 ? 'expense' : 'income',
+      amount: Math.abs(delta),
+      notes: delta > 0 ? `Setor target: ${goal.name}` : `Tarik target: ${goal.name}`,
+      date: new Date(),
+    });
+  }
+}
+
 export async function deleteGoal(uid: string, id: string) {
   await deleteDoc(doc(col(uid, 'goals'), id));
 }
@@ -209,6 +244,7 @@ export interface Debt {
   kind: DebtKind;
   person: string;
   amount: number;
+  paidAmount: number;
   note: string | null;
   dueDate: string | null;
   createdAt: string | null;
@@ -224,6 +260,7 @@ export async function fetchDebts(uid: string): Promise<Debt[]> {
       kind: data.kind === 'borrow' ? 'borrow' : 'lend',
       person: text(data.person),
       amount: whole(data.amount),
+      paidAmount: whole(data.paidAmount),
       note: typeof data.note === 'string' && data.note ? data.note : null,
       dueDate: iso(data.dueDate),
       createdAt: iso(data.createdAt),
@@ -237,6 +274,7 @@ export async function createDebt(uid: string, debt: { id: string; kind: DebtKind
     kind: debt.kind,
     person: debt.person,
     amount: debt.amount,
+    paidAmount: 0,
     note: debt.note,
     dueDate: debt.dueDate ? Timestamp.fromDate(debt.dueDate) : null,
     createdAt: serverTimestamp(),
@@ -245,40 +283,84 @@ export async function createDebt(uid: string, debt: { id: string; kind: DebtKind
   });
 }
 
+export async function updateDebt(
+  uid: string,
+  id: string,
+  patch: { person: string; amount: number; note: string | null; dueDate: Date | null },
+) {
+  await updateDoc(doc(col(uid, 'debts'), id), {
+    person: patch.person,
+    amount: patch.amount,
+    note: patch.note,
+    dueDate: patch.dueDate ? Timestamp.fromDate(patch.dueDate) : null,
+  });
+}
+
 /**
- * Marks a debt as paid and moves the chosen wallet's balance, in one atomic transaction: a settled
- * receivable adds money, a settled debt takes it out. The settlement is also logged as a normal
- * transaction (id derived from the debt, so a retry records it once).
+ * Pays a partial installment or settles the remaining balance of a debt atomically,
+ * creating the matching wallet transaction and updating the wallet balance in one commit.
  */
-export async function settleDebt(uid: string, debt: Pick<Debt, 'id' | 'kind' | 'person' | 'amount'>, accountId: string) {
+export async function payDebtPartial(
+  uid: string,
+  debt: Pick<Debt, 'id' | 'kind' | 'person' | 'amount' | 'paidAmount'>,
+  payAmount: number,
+  accountId: string,
+) {
   const debtRef = doc(col(uid, 'debts'), debt.id);
   const accountRef = doc(col(uid, 'accounts'), accountId);
-  const txRef = doc(col(uid, 'transactions'), `debt-${debt.id}`);
   const type = settlementType(debt.kind);
   await runTransaction(requireDb(), async (tx) => {
     const debtSnap = await tx.get(debtRef);
     if (!debtSnap.exists()) throw new StaleDataError('Catatan sudah dihapus.');
-    if (debtSnap.data().settledAt) return;
+    const raw = debtSnap.data();
+    if (raw.settledAt) return;
+    const total = whole(raw.amount);
+    const prevPaid = whole(raw.paidAmount);
+    const remaining = Math.max(0, total - prevPaid);
+    if (payAmount <= 0 || payAmount > remaining) throw new StaleDataError('Nominal melebihi sisa catatan.');
+    const newPaid = prevPaid + payAmount;
+    const isFull = newPaid >= total;
+
     const accountSnap = await tx.get(accountRef);
     if (!accountSnap.exists()) throw new StaleDataError('Dompet tidak ditemukan.');
     if (accountSnap.data().archivedAt) throw new StaleDataError('Dompet sudah diarsipkan.');
-    const change = type === 'income' ? debt.amount : -debt.amount;
+
+    const txRef = doc(col(uid, 'transactions'), isFull && prevPaid === 0 ? `debt-${debt.id}` : `debt-${debt.id}-${newPaid}`);
+    const change = type === 'income' ? payAmount : -payAmount;
     const now = Timestamp.now();
+
     tx.update(accountRef, { balance: Number(accountSnap.data().balance) + change });
     tx.set(txRef, {
       accountId,
       accountName: String(accountSnap.data().name ?? ''),
       category: SETTLE_CATEGORY[type],
       type,
-      amount: debt.amount,
-      notes: debt.kind === 'lend' ? `Piutang dari ${debt.person}` : `Utang ke ${debt.person}`,
+      amount: payAmount,
+      notes: isFull
+        ? (debt.kind === 'lend' ? `Pelunasan piutang dari ${debt.person}` : `Pelunasan utang ke ${debt.person}`)
+        : (debt.kind === 'lend' ? `Cicilan piutang dari ${debt.person}` : `Cicilan utang ke ${debt.person}`),
       date: now,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    tx.update(debtRef, { settledAt: now, settledAccountId: accountId });
+
+    if (isFull) {
+      tx.update(debtRef, { paidAmount: total, settledAt: now, settledAccountId: accountId });
+    } else {
+      tx.update(debtRef, { paidAmount: newPaid });
+    }
   });
   invalidateFinanceCache(uid);
+}
+
+/**
+ * Marks a debt as paid and moves the chosen wallet's balance, in one atomic transaction: a settled
+ * receivable adds money, a settled debt takes it out. The settlement is also logged as a normal
+ * transaction (id derived from the debt, so a retry records it once).
+ */
+export async function settleDebt(uid: string, debt: Pick<Debt, 'id' | 'kind' | 'person' | 'amount' | 'paidAmount'>, accountId: string) {
+  const remaining = Math.max(0, debt.amount - (debt.paidAmount ?? 0));
+  await payDebtPartial(uid, debt, remaining > 0 ? remaining : debt.amount, accountId);
 }
 
 export async function deleteDebt(uid: string, id: string) {
@@ -401,6 +483,56 @@ export async function logRecurringNow(uid: string, item: RecurringItem, nowMs = 
   return nextMs;
 }
 
+export async function updateRecurring(
+  uid: string,
+  id: string,
+  patch: {
+    title: string;
+    type: TransactionKind;
+    amount: number;
+    category: string;
+    accountId: string;
+    frequency: Frequency;
+    nextDue: Date;
+  },
+) {
+  await updateDoc(doc(col(uid, 'recurring'), id), {
+    title: patch.title,
+    type: patch.type,
+    amount: patch.amount,
+    category: patch.category,
+    accountId: patch.accountId,
+    frequency: patch.frequency,
+    nextDue: Timestamp.fromDate(patch.nextDue),
+  });
+}
+
 export async function deleteRecurring(uid: string, id: string) {
   await deleteDoc(doc(col(uid, 'recurring'), id));
+}
+
+export async function fetchFullBackupData(uid: string) {
+  const [wallets, transactions, budgets, goals, debts] = await Promise.all([
+    fetchWallets(uid, undefined, { force: true }),
+    fetchAllTransactions(uid, {}, { force: true }),
+    fetchBudgets(uid),
+    fetchGoals(uid),
+    fetchDebts(uid),
+  ]);
+  return {
+    wallets,
+    transactions: transactions.map((tx) => ({
+      id: tx.id,
+      account_id: tx.account_id,
+      transaction_date: tx.transaction_date,
+      notes: tx.notes,
+      amount: tx.amount,
+      category: tx.categories?.name ?? 'Lainnya',
+      type: tx.categories?.type ?? ('expense' as TransactionKind),
+      accountName: tx.accounts?.name ?? '',
+    })),
+    budgets,
+    goals,
+    debts,
+  };
 }

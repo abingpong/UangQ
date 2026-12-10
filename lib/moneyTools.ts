@@ -145,13 +145,37 @@ export function debtDue(dueMs: number | null, nowMs: number): { tone: DueTone; l
   return { tone: 'ok', label: `${days} hari lagi` };
 }
 
-export function summarizeDebts(items: ReadonlyArray<{ kind: DebtKind; amount: number; settled: boolean }>) {
+export function debtRemaining(amount: number, paidAmount = 0): number {
+  return Math.max(0, Math.round(amount) - Math.max(0, Math.round(paidAmount)));
+}
+
+export function nextDebtPaymentState(
+  amount: number,
+  paidAmount: number,
+  payAmount: number,
+): { newPaidAmount: number; settled: boolean; remaining: number } | null {
+  const total = Math.round(amount);
+  const currentPaid = Math.max(0, Math.round(paidAmount));
+  const pay = Math.round(payAmount);
+  if (!Number.isFinite(pay) || pay <= 0) return null;
+  const remainingBefore = total - currentPaid;
+  if (remainingBefore <= 0 || pay > remainingBefore) return null;
+  const newPaidAmount = currentPaid + pay;
+  return {
+    newPaidAmount,
+    settled: newPaidAmount >= total,
+    remaining: total - newPaidAmount,
+  };
+}
+
+export function summarizeDebts(items: ReadonlyArray<{ kind: DebtKind; amount: number; paidAmount?: number; settled: boolean }>) {
   let owedToMe = 0;
   let iOwe = 0;
   for (const item of items) {
     if (item.settled) continue;
-    if (item.kind === 'lend') owedToMe += item.amount;
-    else iOwe += item.amount;
+    const rem = debtRemaining(item.amount, item.paidAmount ?? 0);
+    if (item.kind === 'lend') owedToMe += rem;
+    else iOwe += rem;
   }
   return { owedToMe, iOwe, net: owedToMe - iOwe };
 }

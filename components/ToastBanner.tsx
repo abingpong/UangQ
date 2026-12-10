@@ -89,9 +89,11 @@ export default function ToastBanner() {
                 { backgroundColor: pressed ? colors.accent : colors.accentSoft },
               ]}
             >
-              <Text style={[styles.actionText, { color: colors.accent, fontFamily: colors.fontBold }]}>
-                {toast.action.label}
-              </Text>
+              {({ pressed }) => (
+                <Text style={[styles.actionText, { color: pressed ? colors.onAccent : colors.accent, fontFamily: colors.fontBold }]}>
+                  {toast.action!.label}
+                </Text>
+              )}
             </Pressable>
           )}
           {colors.sketchInk && <SketchFrame color={colors.surfaceBorder} strokeWidth={colors.surfaceBorderWidth} />}

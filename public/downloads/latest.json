@@ -1,0 +1,11 @@
+{
+  "version": "1.1.1",
+  "versionCode": 3,
+  "downloadUrl": "https://uang-q.vercel.app/downloads/uangq.apk",
+  "notes": [
+    "Logo aplikasi ungu UangQ & posisi ikon center presisi di layar HP",
+    "Pengingat pembaruan APK otomatis langsung di dalam aplikasi",
+    "Perbaikan izin mikrofon, waveform suara, dan pratinjau foto nota"
+  ],
+  "mandatory": false
+}

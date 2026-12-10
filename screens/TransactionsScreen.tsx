@@ -1,37 +1,49 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { Copy, Plus, Search, X } from 'lucide-react-native';
+import { randomUUID } from 'expo-crypto';
+import { Copy, Plus, Search, Trash2, X } from 'lucide-react-native';
 import { CategoryIcon } from '../components/CategoryIcon';
-import { ActionButton, Choice, InlineNotice, ScreenHeader, financeStyles, surfaceWebStyle } from '../components/FinanceUI';
+import { ActionButton, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles, surfaceWebStyle } from '../components/FinanceUI';
 import { ProviderLogo } from '../components/ProviderLogo';
+import { ListSkeleton } from '../components/Skeleton';
 import { resolveProvider } from '../constants/theme';
 import { useAuth } from '../context/AuthContext';
+import { useCategories } from '../context/CategoriesContext';
 import { useLanguage } from '../context/LanguageContext';
+import { usePrivacy } from '../context/PrivacyContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
-import { fetchAllTransactions, fetchTransactions, fetchWallets, getCachedTransactions, getCachedWallets } from '../lib/financeData';
-import type { PageCursor, Transaction, TransactionKind, Wallet } from '../lib/financeData';
+import { useToast } from '../context/ToastContext';
+import { deleteTransaction, fetchAllTransactions, fetchTransactions, fetchWallets, getCachedTransactions, getCachedWallets, saveTransaction } from '../lib/financeData';
+import type { PageCursor, SaveRequest, Transaction, TransactionKind, Wallet } from '../lib/financeData';
+import { tapLight } from '../lib/haptics';
 import type { HomeStackParamList } from '../navigation/MainTabNavigator';
 import { fonts, radius } from '../constants/type';
 import { localDateKey } from '../lib/transactionInput';
-import { summarizeDayNet } from '../lib/uxHelpers';
+import { summarizeDayNet, summarizeFilteredTransactions } from '../lib/uxHelpers';
 
 const pageSize = 30;
-const dayFormat = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
 function dayKey(item: Transaction) {
   const date = item.transaction_date ? new Date(item.transaction_date) : null;
   return date && !Number.isNaN(date.getTime()) ? localDateKey(date) : '';
 }
 
-function dayLabelWithKeys(key: string, todayKey: string, yesterdayKey: string) {
-  if (!key) return 'Tanpa tanggal';
-  if (key === todayKey) return 'Hari ini';
-  if (key === yesterdayKey) return 'Kemarin';
+function dayLabelWithKeys(
+  key: string,
+  todayKey: string,
+  yesterdayKey: string,
+  todayText: string,
+  yesterdayText: string,
+  formatter: Intl.DateTimeFormat,
+) {
+  if (!key) return '—';
+  if (key === todayKey) return todayText;
+  if (key === yesterdayKey) return yesterdayText;
   const [year, month, day] = key.split('-').map(Number);
-  return dayFormat.format(new Date(year, month - 1, day));
+  return formatter.format(new Date(year, month - 1, day));
 }
 
 interface DisplayRow {
@@ -49,18 +61,27 @@ interface DisplayRow {
 const TransactionRow = memo(function TransactionRow({
   entry,
   index,
+  showAmounts,
+  hiddenMask,
   onPress,
   onDuplicate,
+  onDelete,
 }: {
   entry: DisplayRow;
   index: number;
+  showAmounts: boolean;
+  hiddenMask: string;
   onPress: (id: string) => void;
   onDuplicate: (item: Transaction) => void;
+  onDelete: (item: Transaction) => void;
 }) {
   const { colors, formatNumber } = useTheme();
   const { t } = useLanguage();
   const { item, title, meta, type, amount, headerLabel, dayNet, first, last } = entry;
   const canDuplicate = Boolean(item.account_id && item.categories?.name && item.categories?.type);
+  const canDelete = !item.id.startsWith('fee-');
+  const shownTitle = showAmounts ? title : (item.categories?.name ?? 'Transaksi');
+  const shownAmount = showAmounts ? formatNumber(amount) : hiddenMask;
   return (
     <View>
       {headerLabel !== null && (
@@ -70,7 +91,7 @@ const TransactionRow = memo(function TransactionRow({
           </Text>
           {dayNet !== null && dayNet !== 0 && (
             <Text style={[styles.dayNet, { color: dayNet > 0 ? colors.green : colors.red, fontFamily: colors.fontBold }]}>
-              {dayNet > 0 ? '+' : '−'}Rp{formatNumber(Math.abs(dayNet))}
+              {dayNet > 0 ? '+' : '−'}Rp{showAmounts ? formatNumber(Math.abs(dayNet)) : hiddenMask}
             </Text>
           )}
         </View>
@@ -85,25 +106,36 @@ const TransactionRow = memo(function TransactionRow({
         <Pressable
           style={({ pressed }) => [styles.item, pressed && { backgroundColor: colors.bgInput }]}
           accessibilityRole="button"
-          accessibilityLabel={`${title}, ${type === 'income' ? 'pemasukan' : 'pengeluaran'} ${formatNumber(amount)} rupiah, ${item.accounts?.name ?? ''}. Ketuk untuk mengubah atau menghapus.`}
+          accessibilityLabel={`${shownTitle}, ${type === 'income' ? t('common_income') : t('common_expense')} ${showAmounts ? formatNumber(amount) : ''}, ${item.accounts?.name ?? ''}.`}
           onPress={() => onPress(item.id)}
         >
           <CategoryIcon name={item.categories?.name} type={type} />
           <View style={styles.itemDetails}>
-            <Text style={[styles.entryTitle, { color: colors.textPrimary }]} numberOfLines={1}>{title}</Text>
+            <Text style={[styles.entryTitle, { color: colors.textPrimary }]} numberOfLines={1}>{shownTitle}</Text>
             <Text style={[styles.meta, { color: colors.textSecondary }]} numberOfLines={1}>{meta}</Text>
           </View>
-          <Text style={[styles.amount, { color: type === 'income' ? colors.green : colors.red }]}>{type === 'income' ? '+' : type === 'expense' ? '−' : ''}{formatNumber(amount)}</Text>
+          <Text style={[styles.amount, { color: type === 'income' ? colors.green : colors.red }]}>{type === 'income' ? '+' : type === 'expense' ? '−' : ''}{shownAmount}</Text>
         </Pressable>
         {canDuplicate && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`${t('tx_duplicate')}: ${title}`}
-            onPress={() => onDuplicate(item)}
-            hitSlop={8}
-            style={({ pressed }) => [styles.dupBtn, { backgroundColor: pressed ? colors.accentSoft : 'transparent' }]}
+            accessibilityLabel={`${t('tx_duplicate')}: ${shownTitle}`}
+            onPress={() => { tapLight(); onDuplicate(item); }}
+            hitSlop={6}
+            style={({ pressed }) => [styles.rowIconBtn, { backgroundColor: pressed ? colors.accentSoft : 'transparent' }]}
           >
             <Copy size={15} color={colors.textMuted} />
+          </Pressable>
+        )}
+        {canDelete && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${t('common_delete')}: ${shownTitle}`}
+            onPress={() => { tapLight(); onDelete(item); }}
+            hitSlop={6}
+            style={({ pressed }) => [styles.rowIconBtn, { backgroundColor: pressed ? colors.redBg : 'transparent', marginRight: 6 }]}
+          >
+            <Trash2 size={15} color={colors.textMuted} />
           </Pressable>
         )}
       </View>
@@ -113,18 +145,23 @@ const TransactionRow = memo(function TransactionRow({
 
 type Props = NativeStackScreenProps<HomeStackParamList, 'TransactionsList'>;
 
-export default function TransactionsScreen({ navigation }: Props) {
+export default function TransactionsScreen({ navigation, route }: Props) {
   const { user } = useAuth();
-  const { colors } = useTheme();
-  const { t } = useLanguage();
+  const { colors, formatNumber } = useTheme();
+  const { locale, t } = useLanguage();
+  const { showAmounts, hiddenMask } = usePrivacy();
+  const { showToast } = useToast();
+  const { expense: expenseCategories, income: incomeCategories } = useCategories();
   const userId = user?.id;
-  const initialFilter = JSON.stringify([userId, null, '', null]);
+  const routeParams = route.params;
+  const initialFilter = JSON.stringify([userId, null, '', null, null]);
   const initialPage = getCachedTransactions(userId, { accountId: null, kind: null }, pageSize);
   const [wallets, setWallets] = useState<Wallet[]>(() => getCachedWallets(userId) ?? []);
-  const [account, setAccount] = useState<string | null>(null);
-  const [kind, setKind] = useState<TransactionKind | null>(null);
-  const [searchInput, setSearchInput] = useState('');
-  const [search, setSearch] = useState('');
+  const [account, setAccount] = useState<string | null>(() => routeParams?.accountId ?? null);
+  const [kind, setKind] = useState<TransactionKind | null>(() => routeParams?.kind ?? null);
+  const [category, setCategory] = useState<string | null>(() => routeParams?.category ?? null);
+  const [searchInput, setSearchInput] = useState(() => routeParams?.search ?? '');
+  const [search, setSearch] = useState(() => routeParams?.search ?? '');
   const [rows, setRows] = useState<Transaction[]>(() => initialPage?.rows ?? []);
   const [loading, setLoading] = useState(() => !initialPage);
   const [finishedFilter, setFinishedFilter] = useState<string | null>(() => (initialPage ? initialFilter : null));
@@ -132,18 +169,36 @@ export default function TransactionsScreen({ navigation }: Props) {
   const [error, setError] = useState('');
   const [walletError, setWalletError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [deleteTarget, setDeleteTarget] = useState<Transaction | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const pagePending = useRef(false);
   const forceRetryRef = useRef(false);
   const scope = useRef<AbortController | null>(null);
-  const filter = JSON.stringify([userId, account, search, kind]);
+  const filter = JSON.stringify([userId, account, search, kind, category]);
   const finishedFilterRef = useRef(finishedFilter);
   finishedFilterRef.current = finishedFilter;
+
+  useEffect(() => {
+    if (!routeParams) return;
+    if (routeParams.accountId !== undefined) setAccount(routeParams.accountId ?? null);
+    if (routeParams.kind !== undefined) setKind(routeParams.kind ?? null);
+    if (routeParams.category !== undefined) setCategory(routeParams.category ?? null);
+    if (routeParams.search !== undefined) {
+      setSearchInput(routeParams.search);
+      setSearch(routeParams.search);
+    }
+  }, [routeParams?.at, routeParams?.accountId, routeParams?.kind, routeParams?.category, routeParams?.search]);
+
+  const dayFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+    [locale],
+  );
 
   const loadPage = useCallback(async (signal: AbortSignal, cursor?: PageCursor | null, force?: boolean) => {
     if (!userId || pagePending.current) return;
     pagePending.current = true;
     const scopeFilter = { accountId: account, kind };
-    const cachedFirstPage = !cursor && !search && !force ? getCachedTransactions(userId, scopeFilter, pageSize) : null;
+    const cachedFirstPage = !cursor && !search && !category && !force ? getCachedTransactions(userId, scopeFilter, pageSize) : null;
     if (cachedFirstPage && finishedFilterRef.current !== filter) {
       setRows(cachedFirstPage.rows);
       setFinishedFilter(filter);
@@ -157,11 +212,14 @@ export default function TransactionsScreen({ navigation }: Props) {
     try {
       let page: Transaction[];
       let after: PageCursor | null = null;
-      if (search) {
-        // Firestore has no substring search; a personal ledger is small enough to match on the device.
+      if (search || category) {
+        // Firestore has no substring/multi-field combination for arbitrary notes; match client-side across user's ledger.
         const needle = search.toLocaleLowerCase('id-ID');
-        page = (await fetchAllTransactions(userId, scopeFilter, { force })).filter((item) =>
-          [item.notes, item.categories?.name, item.accounts?.name].some((text) => text?.toLocaleLowerCase('id-ID').includes(needle)));
+        page = (await fetchAllTransactions(userId, scopeFilter, { force })).filter((item) => {
+          if (category && item.categories?.name !== category) return false;
+          if (!needle) return true;
+          return [item.notes, item.categories?.name, item.accounts?.name].some((text) => text?.toLocaleLowerCase('id-ID').includes(needle));
+        });
       } else {
         const result = await fetchTransactions(userId, scopeFilter, pageSize, cursor, { force });
         page = result.rows;
@@ -179,7 +237,7 @@ export default function TransactionsScreen({ navigation }: Props) {
         setLoading(false);
       }
     }
-  }, [userId, account, search, kind, filter]);
+  }, [userId, account, search, kind, category, filter]);
 
   useFocusEffect(useCallback(() => {
     const controller = new AbortController();
@@ -239,13 +297,25 @@ export default function TransactionsScreen({ navigation }: Props) {
         meta: [item.notes ? item.categories?.name : null, item.accounts?.name ?? 'Dompet belum diketahui'].filter(Boolean).join(' · '),
         type: item.categories?.type,
         amount: Math.abs(Number(item.amount)),
-        headerLabel: first ? dayLabelWithKeys(key, todayKey, yesterdayKey) : null,
+        headerLabel: first ? dayLabelWithKeys(key, todayKey, yesterdayKey, t('history_today'), t('history_yesterday'), dayFormat) : null,
         dayNet: first && summary ? summary.net : null,
         first,
         last,
       };
     });
-  }, [currentRows]);
+  }, [currentRows, dayFormat, t]);
+
+  const categoryChoices = useMemo(() => {
+    if (kind === 'income') return incomeCategories;
+    if (kind === 'expense') return expenseCategories;
+    return [...new Set([...expenseCategories, ...incomeCategories])];
+  }, [kind, expenseCategories, incomeCategories]);
+
+  const filtered = !!(account || search || kind || category);
+  const filteredSummary = useMemo(
+    () => (filtered && currentRows.length > 0 ? summarizeFilteredTransactions(currentRows) : null),
+    [filtered, currentRows],
+  );
 
   const openTransaction = useCallback((id: string) => {
     navigation.push('TransactionForm', { transactionId: id });
@@ -265,13 +335,72 @@ export default function TransactionsScreen({ navigation }: Props) {
     });
   }, [navigation]);
 
+  const confirmDeleteRow = useCallback(async () => {
+    if (!userId || !deleteTarget || deleting) return;
+    const removed = deleteTarget;
+    let restoreReq: SaveRequest | null = null;
+    if (removed.account_id && removed.categories?.name && removed.categories?.type) {
+      try {
+        restoreReq = {
+          id: randomUUID(),
+          isNew: true,
+          accountId: removed.account_id,
+          category: removed.categories.name,
+          type: removed.categories.type,
+          amount: Math.abs(Number(removed.amount)),
+          notes: removed.notes ?? null,
+          date: removed.transaction_date ? new Date(removed.transaction_date) : new Date(),
+        };
+      } catch {
+        restoreReq = null;
+      }
+    }
+    setDeleting(true);
+    try {
+      await deleteTransaction(userId, removed.id);
+      setDeleteTarget(null);
+      setRows((prev) => prev.filter((r) => r.id !== removed.id));
+      showToast(
+        t('toast_txDeleted'),
+        'info',
+        restoreReq
+          ? {
+            label: t('toast_undo'),
+            onPress: async () => {
+              try {
+                await saveTransaction(userId, restoreReq);
+                forceRetryRef.current = true;
+                setRetry((v) => v + 1);
+                showToast(t('toast_txRestored'));
+              } catch {
+                showToast(t('toast_undoFailed'), 'error');
+              }
+            },
+          }
+          : undefined,
+      );
+    } catch {
+      setDeleteTarget(null);
+      setError('Penghapusan gagal. Periksa koneksi lalu coba lagi.');
+    } finally {
+      setDeleting(false);
+    }
+  }, [userId, deleteTarget, deleting, showToast, t]);
+
   const keyExtractor = useCallback((entry: DisplayRow) => entry.item.id, []);
   const renderRow = useCallback(({ item: entry, index }: { item: DisplayRow; index: number }) => (
-    <TransactionRow entry={entry} index={index} onPress={openTransaction} onDuplicate={duplicateTransaction} />
-  ), [openTransaction, duplicateTransaction]);
+    <TransactionRow
+      entry={entry}
+      index={index}
+      showAmounts={showAmounts}
+      hiddenMask={hiddenMask}
+      onPress={openTransaction}
+      onDuplicate={duplicateTransaction}
+      onDelete={setDeleteTarget}
+    />
+  ), [showAmounts, hiddenMask, openTransaction, duplicateTransaction]);
 
-  const filtered = !!(account || search || kind);
-  const clear = () => { setAccount(null); setKind(null); setSearchInput(''); setSearch(''); };
+  const clear = () => { setAccount(null); setKind(null); setCategory(null); setSearchInput(''); setSearch(''); };
   const handleRetry = () => { forceRetryRef.current = true; setRetry((id) => id + 1); };
   return (
     <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
@@ -296,6 +425,13 @@ export default function TransactionsScreen({ navigation }: Props) {
         maxToRenderPerBatch={12}
         windowSize={7}
         removeClippedSubviews={Platform.OS !== 'web'}
+        onEndReachedThreshold={0.4}
+        onEndReached={() => {
+          if (next && !loading && !error && scope.current) {
+            void loadPage(scope.current.signal, next);
+          }
+        }}
+        refreshControl={<RefreshControl refreshing={loading && displayRows.length > 0} onRefresh={handleRetry} tintColor={colors.accent} colors={[colors.accent]} />}
         ListHeaderComponent={(
           <View style={styles.filters}>
             <View style={[styles.search, { backgroundColor: colors.bgCard, borderColor: colors.surfaceBorderWidth > 0 ? colors.surfaceBorder : colors.border, borderWidth: Math.max(1, colors.surfaceBorderWidth), borderStyle: colors.surfaceBorderStyle, borderRadius: colors.controlRadius }, surfaceWebStyle(colors)]}>
@@ -313,7 +449,7 @@ export default function TransactionsScreen({ navigation }: Props) {
                 style={[styles.searchInput, { color: colors.textPrimary, fontFamily: colors.fontMedium }, Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null]}
               />
               {!!searchInput && (
-                <Pressable accessibilityRole="button" accessibilityLabel="Hapus pencarian" onPress={() => { setSearchInput(''); setSearch(''); }} hitSlop={8}>
+                <Pressable accessibilityRole="button" accessibilityLabel="Hapus pencarian" onPress={() => { setSearchInput(''); setSearch(''); }} hitSlop={10}>
                   <X size={18} color={colors.textMuted} />
                 </Pressable>
               )}
@@ -322,7 +458,7 @@ export default function TransactionsScreen({ navigation }: Props) {
               {([[null, t('common_all')], ['income', t('common_income')], ['expense', t('common_expense')]] as const).map(([value, label]) => {
                 const selected = kind === value;
                 return (
-                  <Pressable key={label} accessibilityRole="radio" accessibilityState={{ selected }} onPress={() => setKind(value)} style={[styles.segmentItem, selected && { backgroundColor: colors.accent }]}>
+                  <Pressable key={label} accessibilityRole="radio" accessibilityState={{ selected }} onPress={() => { tapLight(); setKind(value); setCategory(null); }} style={[styles.segmentItem, selected && { backgroundColor: colors.accent }]}>
                     <Text style={[styles.segmentText, { color: selected ? colors.onAccent : colors.textSecondary, fontFamily: colors.fontBold }]}>{label}</Text>
                   </Pressable>
                 );
@@ -346,27 +482,62 @@ export default function TransactionsScreen({ navigation }: Props) {
                 })}
               </View>
             )}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.catFilterRow}>
+              <Choice label={t('history_allCategories')} selected={!category} onPress={() => setCategory(null)} />
+              {categoryChoices.map((catName) => (
+                <Choice key={catName} label={catName} selected={category === catName} onPress={() => setCategory(category === catName ? null : catName)} />
+              ))}
+            </ScrollView>
+            {filteredSummary && (
+              <View style={[styles.summaryStrip, { backgroundColor: colors.bgCard, borderColor: colors.surfaceBorder, borderWidth: Math.max(1, colors.surfaceBorderWidth) }, surfaceWebStyle(colors)]}>
+                <Text style={[styles.summaryStripCount, { color: colors.textSecondary, fontFamily: colors.fontSemibold }]}>
+                  {t('history_summaryStrip', { count: filteredSummary.count })}
+                </Text>
+                <View style={styles.summaryStripValues}>
+                  {filteredSummary.income > 0 && (
+                    <Text style={[styles.summaryStripVal, { color: colors.green, fontFamily: colors.fontBold }]}>
+                      +Rp{showAmounts ? formatNumber(filteredSummary.income) : hiddenMask}
+                    </Text>
+                  )}
+                  {filteredSummary.expense > 0 && (
+                    <Text style={[styles.summaryStripVal, { color: colors.red, fontFamily: colors.fontBold }]}>
+                      −Rp{showAmounts ? formatNumber(filteredSummary.expense) : hiddenMask}
+                    </Text>
+                  )}
+                </View>
+              </View>
+            )}
             {!!walletError && <InlineNotice message={walletError} onRetry={handleRetry} />}
             {!!error && <InlineNotice message={error} onRetry={handleRetry} />}
           </View>
         )}
-        ListEmptyComponent={loading ? <ActivityIndicator accessibilityLabel="Memuat transaksi" color={colors.accent} /> : error ? null : (
+        ListEmptyComponent={loading ? <ListSkeleton rows={6} /> : error ? null : (
           <View style={[styles.empty, { backgroundColor: colors.bgCard, borderRadius: colors.cardRadius, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}>
             <Text style={[styles.emptyTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{t('history_empty')}</Text>
             <Text style={[financeStyles.muted, { color: colors.textSecondary, fontFamily: colors.fontBody }]}>{filtered ? 'Ubah atau bersihkan filter untuk melihat transaksi lain.' : 'Ketuk tombol + di bawah untuk merekam suara atau memotret struk.'}</Text>
-            {filtered ? <ActionButton label="Bersihkan filter" onPress={clear} variant="secondary" /> : <ActionButton label={t('capture_manual')} onPress={() => navigation.push('TransactionForm', { capture: 'manual', at: Date.now() })} />}
+            {filtered ? <ActionButton label={t('history_clearFilter')} onPress={clear} variant="secondary" /> : <ActionButton label={t('capture_manual')} onPress={() => navigation.push('TransactionForm', { capture: 'manual', at: Date.now() })} />}
           </View>
         )}
         ListFooterComponent={displayRows.length ? (
           loading ? <ActivityIndicator style={styles.footer} accessibilityLabel="Memuat transaksi" color={colors.accent} /> : next && !error ? (
             <View style={styles.footer}>
-              <ActionButton label="Muat berikutnya" variant="secondary" onPress={() => {
+              <ActionButton label={t('history_loadMore')} variant="secondary" onPress={() => {
                 if (scope.current) void loadPage(scope.current.signal, next);
               }} />
             </View>
           ) : null
         ) : null}
       />
+      {deleteTarget && (
+        <ConfirmDialog
+          title={t('history_deleteConfirm')}
+          message={t('history_deleteMsg')}
+          action={t('common_delete')}
+          busy={deleting}
+          onConfirm={confirmDeleteRow}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
     </SafeAreaView>
   );
 }
@@ -378,15 +549,20 @@ const styles = StyleSheet.create({
   search: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: radius.control, paddingHorizontal: 14, minHeight: 50 },
   searchInput: { flex: 1, fontFamily: fonts.medium, fontSize: 15, paddingVertical: 12 },
   segment: { flexDirection: 'row', borderRadius: radius.chip, padding: 4 },
-  segmentItem: { flex: 1, minHeight: 40, borderRadius: radius.chip, alignItems: 'center', justifyContent: 'center' },
+  segmentItem: { flex: 1, minHeight: 44, borderRadius: radius.chip, alignItems: 'center', justifyContent: 'center' },
   segmentText: { fontFamily: fonts.bold, fontSize: 13.5 },
+  catFilterRow: { flexDirection: 'row', gap: 6, paddingVertical: 2 },
+  summaryStrip: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 13, paddingVertical: 10, borderRadius: radius.control, gap: 10 },
+  summaryStripCount: { fontSize: 12.5 },
+  summaryStripValues: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  summaryStripVal: { fontSize: 12.5, fontVariant: ['tabular-nums'] },
   dayRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, paddingHorizontal: 4, gap: 10 },
   day: { fontFamily: fonts.bold, fontSize: 14, flex: 1 },
   dayNet: { fontSize: 13, fontVariant: ['tabular-nums'] },
   dayGap: { marginTop: 18 },
   itemWrap: { flexDirection: 'row', alignItems: 'center', overflow: 'hidden' },
-  item: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 10, paddingVertical: 12, minHeight: 68 },
-  dupBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginRight: 8 },
+  item: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 8, paddingVertical: 12, minHeight: 68 },
+  rowIconBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   itemDetails: { gap: 2, minWidth: 0, flex: 1 },
   entryTitle: { fontSize: 15, fontFamily: fonts.semibold },
   meta: { fontSize: 12.5, fontFamily: fonts.regular },

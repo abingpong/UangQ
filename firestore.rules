@@ -35,7 +35,10 @@ service cloud.firestore {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) && validAccount(request.resource.data) && request.resource.data.archivedAt == null;
         allow update: if isOwner(uid) && validAccount(request.resource.data)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archivedAt', 'balance']);
+          && (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archivedAt', 'balance'])
+            || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'type', 'providerCode'])
+          );
       }
 
       match /transactions/{transactionId} {
@@ -123,29 +126,46 @@ service cloud.firestore {
         allow delete: if isOwner(uid);
       }
 
-      // Debts / receivables. A debt can be settled exactly once; settling changes only
-      // settledAt and settledAccountId.
+      // Debts / receivables. Supports metadata edits, partial payments, and one-time settlement.
       match /debts/{debtId} {
         function validDebt(data) {
-          return data.keys().hasOnly(['kind', 'person', 'amount', 'note', 'dueDate', 'createdAt', 'settledAt', 'settledAccountId'])
+          return data.keys().hasOnly(['kind', 'person', 'amount', 'paidAmount', 'note', 'dueDate', 'createdAt', 'settledAt', 'settledAccountId'])
             && data.kind in ['lend', 'borrow']
             && data.person is string && data.person.size() >= 1 && data.person.size() <= 60
             && data.amount is int && data.amount > 0 && data.amount <= 9007199254740991
+            && data.get('paidAmount', 0) is int
+            && data.get('paidAmount', 0) >= 0
+            && data.get('paidAmount', 0) <= data.amount
             && (data.note == null || (data.note is string && data.note.size() <= 200))
             && (data.dueDate == null || data.dueDate is timestamp)
             && data.createdAt is timestamp
             && (data.settledAt == null || data.settledAt is timestamp)
-            && (data.settledAccountId == null || (data.settledAccountId is string && data.settledAccountId.size() <= 128));
+            && (data.settledAccountId == null || (data.settledAccountId is string && data.settledAccountId.size() >= 1 && data.settledAccountId.size() <= 128));
         }
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) && validDebt(request.resource.data)
-          && request.resource.data.settledAt == null && request.resource.data.settledAccountId == null;
+          && request.resource.data.get('paidAmount', 0) == 0
+          && request.resource.data.settledAt == null
+          && request.resource.data.settledAccountId == null;
         allow update: if isOwner(uid) && validDebt(request.resource.data)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['settledAt', 'settledAccountId'])
           && resource.data.settledAt == null
-          && request.resource.data.settledAt is timestamp
-          && request.resource.data.settledAccountId is string
-          && exists(accountPath(request.resource.data.settledAccountId));
+          && (
+            // (a) Metadata edit (cannot touch paidAmount, settledAt, settledAccountId, kind, or createdAt)
+            (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['person', 'amount', 'note', 'dueDate'])
+              && request.resource.data.amount >= resource.data.get('paidAmount', 0))
+            // (b) Partial payment (strictly increases paidAmount while remaining below total amount)
+            || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidAmount'])
+              && request.resource.data.paidAmount > resource.data.get('paidAmount', 0)
+              && request.resource.data.paidAmount < request.resource.data.amount)
+            // (c) Full settlement (sets settledAt & settledAccountId; ensures paidAmount matches amount when present)
+            || ((request.resource.data.diff(resource.data).affectedKeys().hasOnly(['settledAt', 'settledAccountId'])
+                || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['settledAt', 'settledAccountId', 'paidAmount']))
+              && request.resource.data.settledAt is timestamp
+              && request.resource.data.settledAccountId is string
+              && exists(accountPath(request.resource.data.settledAccountId))
+              && (!('paidAmount' in resource.data) || 'paidAmount' in request.resource.data)
+              && request.resource.data.get('paidAmount', resource.data.amount) == resource.data.amount)
+          );
         allow delete: if isOwner(uid);
       }
 
@@ -210,7 +230,8 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // Recurring bills / income templates. Only nextDue and lastPaidAt may change after creation.
+      // Recurring bills / income templates. Allows logging occurrences (nextDue, lastPaidAt)
+      // as well as editing template metadata/schedule while keeping createdAt immutable.
       match /recurring/{recurringId} {
         function validRecurring(data) {
           return data.keys().hasOnly(['title', 'type', 'amount', 'category', 'accountId', 'frequency', 'nextDue', 'lastPaidAt', 'createdAt'])
@@ -228,7 +249,11 @@ service cloud.firestore {
         allow create: if isOwner(uid) && validRecurring(request.resource.data)
           && request.resource.data.lastPaidAt == null;
         allow update: if isOwner(uid) && validRecurring(request.resource.data)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextDue', 'lastPaidAt']);
+          && request.resource.data.createdAt == resource.data.createdAt
+          && (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextDue', 'lastPaidAt'])
+            || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'type', 'amount', 'category', 'accountId', 'frequency', 'nextDue'])
+          );
         allow delete: if isOwner(uid);
       }
     }

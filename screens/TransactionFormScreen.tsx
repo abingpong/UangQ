@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Animated, Easing, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, usePreventRemove } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { randomUUID } from 'expo-crypto';
-import { RotateCcw, Sparkles, Trash2 } from 'lucide-react-native';
+import { Calculator, Check, Maximize2, RotateCcw, Sparkles, Trash2 } from 'lucide-react-native';
 import { ActionButton, Card, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles } from '../components/FinanceUI';
 import { CategoryIcon } from '../components/CategoryIcon';
 import DatePickerField from '../components/DatePickerField';
 import { ProviderLogo } from '../components/ProviderLogo';
 import QuickCapture from '../components/QuickCapture';
-import type { CaptureMode } from '../components/QuickCapture';
+import type { CaptureMeta, CaptureMode } from '../components/QuickCapture';
+import ReceiptLightboxModal from '../components/ReceiptLightboxModal';
+import VoiceAudioPreview from '../components/VoiceAudioPreview';
 import type { ReceiptImage, TransactionDraft } from '../lib/capture';
+import { nextRotationDeg } from '../lib/captureHelpers';
 import { fonts, radius } from '../constants/type';
 import { resolveProvider } from '../constants/theme';
 import { useCategories } from '../context/CategoriesContext';
@@ -19,8 +22,10 @@ import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
+import { evaluateAmountExpression, splitAmount } from '../lib/calculator';
 import { StaleDataError, deleteTransaction, fetchTransaction, fetchWallets, getCachedTransactions, getCachedWallets, saveTransaction } from '../lib/financeData';
 import type { SaveRequest, Transaction, TransactionKind, Wallet } from '../lib/financeData';
+import { notifyError, notifySuccess, tapLight } from '../lib/haptics';
 import { localDateKey, parseRupiah, transactionTimestamp } from '../lib/transactionInput';
 import { QUICK_NOTES, addQuickRupiah, appendThousands, formatLiveRupiahInput, frequentCategories } from '../lib/uxHelpers';
 import type { HomeStackParamList } from '../navigation/MainTabNavigator';
@@ -48,19 +53,25 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
   const captureMode = route.params?.capture;
   const initialReceipt = route.params?.receipt;
   const duplicateFrom = route.params?.duplicateFrom;
+  const initialAccountId = route.params?.accountId;
   const captureKey = route.params?.at ?? 0;
   const cachedWallets = getCachedWallets(userId);
   const [wallets, setWallets] = useState<Wallet[]>(() => cachedWallets ?? []);
   const [draft, setDraft] = useState<Draft>(() => ({
     type: duplicateFrom?.type ?? 'expense',
-    accountId: duplicateFrom?.accountId || cachedWallets?.find((wallet) => !wallet.archived_at)?.id || '',
+    accountId: duplicateFrom?.accountId || initialAccountId || cachedWallets?.find((wallet) => !wallet.archived_at)?.id || '',
     category: duplicateFrom?.category ?? '',
     amount: duplicateFrom?.amount ? formatNumber(duplicateFrom.amount) : '',
     notes: duplicateFrom?.notes ?? '',
     date: localDateKey(new Date()),
   }));
   const [original, setOriginal] = useState<Transaction | null>(null);
-  const [captured, setCaptured] = useState<{ kind: CaptureMode; draft: TransactionDraft } | null>(null);
+  const [captured, setCaptured] = useState<{ kind: CaptureMode; draft: TransactionDraft; meta?: CaptureMeta } | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [receiptRotation, setReceiptRotation] = useState<0 | 90 | 180 | 270 | null>(null);
+  const [multiDrafts, setMultiDrafts] = useState<Array<{ draft: TransactionDraft; selected: boolean }>>([]);
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [calcExpr, setCalcExpr] = useState('');
   const [manualOverride, setManualOverride] = useState(false);
   const [redoKey, setRedoKey] = useState(0);
   const [loading, setLoading] = useState(() => Boolean(transactionId || !cachedWallets));
@@ -154,19 +165,26 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
   // A fresh capture or duplicate request resets the transient state cleanly.
   useEffect(() => {
     setCaptured(null);
+    setLightboxOpen(false);
+    setReceiptRotation(null);
+    setMultiDrafts([]);
+    setCalcOpen(false);
+    setCalcExpr('');
     setManualOverride(false);
     setRedoKey(0);
     if (!transactionId && duplicateFrom) {
       setDraft({
         type: duplicateFrom.type,
-        accountId: duplicateFrom.accountId || cachedWallets?.find((wallet) => !wallet.archived_at)?.id || '',
+        accountId: duplicateFrom.accountId || initialAccountId || cachedWallets?.find((wallet) => !wallet.archived_at)?.id || '',
         category: duplicateFrom.category,
         amount: duplicateFrom.amount ? formatNumber(duplicateFrom.amount) : '',
         notes: duplicateFrom.notes,
         date: localDateKey(new Date()),
       });
+    } else if (!transactionId && initialAccountId) {
+      setDraft((prev) => ({ ...prev, accountId: initialAccountId }));
     }
-  }, [captureKey, initialReceipt, duplicateFrom, transactionId]);
+  }, [captureKey, initialReceipt, duplicateFrom, initialAccountId, transactionId]);
 
   const dedicatedMode: CaptureMode | undefined = captureMode === 'voice'
     ? 'voice'
@@ -197,9 +215,10 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
     return () => window.removeEventListener('beforeunload', warn);
   }, [locked]);
 
-  function applyCapture(result: TransactionDraft, kind: CaptureMode) {
+  function applyCapture(result: TransactionDraft, kind: CaptureMode, meta?: CaptureMeta) {
     const names = result.type === 'expense' ? expenseCategories : incomeCategories;
     setError('');
+    setReceiptRotation(null);
     setDraft((previous) => ({
       ...previous,
       type: result.type,
@@ -209,7 +228,70 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
       accountId: result.walletId && eligibleWallets.some((wallet) => wallet.id === result.walletId) ? result.walletId : previous.accountId,
       date: result.date ?? previous.date,
     }));
-    setCaptured({ kind, draft: result });
+    setCaptured({ kind, draft: result, meta });
+  }
+
+  const confirmedReceipt: ReceiptImage | null = captured?.meta?.receipt
+    ? { ...captured.meta.receipt, rotation: receiptRotation ?? captured.meta.receipt.rotation ?? 0 }
+    : null;
+
+  function applyMultiCapture(items: TransactionDraft[]) {
+    setError('');
+    setMultiDrafts(items.map((item) => ({ draft: item, selected: true })));
+    setManualOverride(true);
+  }
+
+  async function saveMultiDrafts() {
+    if (!userId || saving || inFlight.current) return;
+    const chosen = multiDrafts.filter((item) => item.selected && item.draft.amount && item.draft.amount > 0);
+    if (!chosen.length) return setError('Pilih minimal satu transaksi dengan nominal valid.');
+    const fallbackWalletId = eligibleWallets[0]?.id ?? '';
+    if (!fallbackWalletId) return setError('Pilih dompet untuk transaksi ini.');
+
+    inFlight.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      for (const { draft: item } of chosen) {
+        const accountId = item.walletId && eligibleWallets.some((w) => w.id === item.walletId)
+          ? item.walletId
+          : (draft.accountId || fallbackWalletId);
+        const category = item.category || (item.type === 'income' ? incomeCategories[0] : expenseCategories[0]) || 'Lainnya';
+        const ts = transactionTimestamp(item.date || localDateKey(new Date()), new Date());
+        await saveTransaction(userId, {
+          id: randomUUID(),
+          isNew: true,
+          accountId,
+          category,
+          type: item.type,
+          amount: item.amount!,
+          notes: item.note || null,
+          date: ts ? new Date(ts) : new Date(),
+        });
+      }
+      notifySuccess();
+      showToast(t('tx_multiSaved', { n: chosen.length }));
+      setSaved(true);
+    } catch {
+      notifyError();
+      setError('Sebagian transaksi gagal disimpan. Periksa koneksi lalu coba lagi.');
+    } finally {
+      inFlight.current = false;
+      if (focused.current) setSaving(false);
+    }
+  }
+
+  function applyCalculator() {
+    const result = evaluateAmountExpression(calcExpr);
+    if (result === null) {
+      notifyError();
+      setError(t('tx_calcInvalid'));
+      return;
+    }
+    tapLight();
+    update({ amount: formatNumber(result) });
+    setCalcExpr(formatNumber(result));
+    setCalcOpen(false);
   }
 
   function update(patch: Partial<Draft>) {
@@ -305,10 +387,12 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
       await saveTransaction(userId, request);
       if (!focused.current) return;
       setRetryRequest(null);
-      showToast(`${request.type === 'income' ? 'Pemasukan' : 'Pengeluaran'} Rp${formatNumber(request.amount)} tersimpan.`);
+      notifySuccess();
+      showToast(`${request.type === 'income' ? t('tx_income') : t('tx_expense')} Rp${formatNumber(request.amount)} tersimpan.`);
       setSaved(true);
     } catch (reason) {
       if (!focused.current) return;
+      notifyError();
       const code = (reason as { code?: string })?.code;
       if (reason instanceof StaleDataError) {
         setRetryRequest(null);
@@ -352,6 +436,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
               disabled={locked}
               categories={{ income: incomeCategories, expense: expenseCategories }}
               onDraft={applyCapture}
+              onMultiDraft={applyMultiCapture}
               onCancel={() => navigation.goBack()}
               onSwitchManual={() => setManualOverride(true)}
             />
@@ -359,7 +444,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
             <InlineNotice message={loadError} onRetry={() => setLoadVersion((version) => version + 1)} />
           ) : (
             <>
-              {!transactionId && !duplicateFrom && !captured && !manualOverride && captureMode !== 'manual' && (
+              {!transactionId && !duplicateFrom && !captured && multiDrafts.length === 0 && !manualOverride && captureMode !== 'manual' && (
                 <QuickCapture
                   key={captureKey}
                   userId={userId}
@@ -367,38 +452,124 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                   disabled={locked}
                   categories={{ income: incomeCategories, expense: expenseCategories }}
                   onDraft={applyCapture}
+                  onMultiDraft={applyMultiCapture}
                 />
               )}
-              {captured && (
-                <View style={[styles.captured, { backgroundColor: captured.draft.confidence === 'low' || captured.draft.amount === null ? colors.redBg : colors.greenBg }]}>
-                  <Sparkles size={18} color={captured.draft.confidence === 'low' || captured.draft.amount === null ? colors.red : colors.green} />
-                  <View style={styles.capturedText}>
-                    <Text accessibilityLiveRegion="polite" style={[styles.capturedTitle, { color: colors.textPrimary }]}>
-                      {captured.draft.amount === null
-                        ? 'Nominal belum terbaca. Isi nominalnya, lalu periksa kolom lain.'
-                        : captured.draft.confidence === 'low'
-                          ? `Terisi dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}, tetapi kurang yakin. Periksa nominal dan kategori.`
-                          : `Terisi otomatis dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}. Periksa lalu simpan.`}
+              {multiDrafts.length >= 2 && (
+                <Card style={styles.multiCard}>
+                  <View style={styles.multiHeader}>
+                    <Sparkles size={17} color={colors.accent} />
+                    <Text style={[styles.capturedTitle, { flex: 1, color: colors.textPrimary }]}>
+                      {t('tx_multiTitle', { n: multiDrafts.length })}
                     </Text>
-                    {!!captured.draft.transcript && <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>“{captured.draft.transcript}”</Text>}
-                    {!!captured.draft.merchant && captured.kind === 'receipt' && <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>{captured.draft.merchant}</Text>}
+                    <Pressable accessibilityRole="button" onPress={() => setMultiDrafts([])} hitSlop={8}>
+                      <Text style={[styles.quickAmtText, { color: colors.textSecondary, fontFamily: colors.fontSemibold }]}>{t('common_close')}</Text>
+                    </Pressable>
                   </View>
-                  {!locked && (
-                    <View style={styles.capturedActions}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={captured.kind === 'receipt' ? 'Foto nota lagi' : 'Rekam ulang'}
-                        onPress={() => {
-                          setCaptured(null);
-                          setManualOverride(false);
-                          setRedoKey((k) => k + 1);
-                        }}
-                        hitSlop={8}
-                        style={[styles.redo, { backgroundColor: colors.bgCard }]}
-                      >
-                        <RotateCcw size={16} color={colors.textPrimary} />
-                      </Pressable>
+                  {multiDrafts.map((entry, idx) => (
+                    <Pressable
+                      key={`${idx}-${entry.draft.transcript}`}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: entry.selected }}
+                      onPress={() => {
+                        tapLight();
+                        setMultiDrafts((prev) => prev.map((item, i) => (i === idx ? { ...item, selected: !item.selected } : item)));
+                      }}
+                      style={[styles.multiRow, { borderColor: entry.selected ? colors.accent : colors.border, backgroundColor: entry.selected ? colors.accentSoft : colors.bgInput }]}
+                    >
+                      <View style={[styles.multiCheck, { backgroundColor: entry.selected ? colors.accent : 'transparent', borderColor: entry.selected ? colors.accent : colors.textMuted }]}>
+                        {entry.selected && <Check size={12} color={colors.onAccent} strokeWidth={3} />}
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text numberOfLines={1} style={[styles.capturedTitle, { color: colors.textPrimary }]}>
+                          {entry.draft.note || entry.draft.category || 'Transaksi'}
+                        </Text>
+                        <Text numberOfLines={1} style={[financeStyles.muted, { color: colors.textSecondary }]}>
+                          {entry.draft.category || 'Lainnya'}
+                        </Text>
+                      </View>
+                      <Text style={[styles.stickyAmount, { color: entry.draft.type === 'income' ? colors.green : colors.red, fontFamily: colors.fontBold }]}>
+                        {entry.draft.type === 'income' ? '+' : '−'}Rp{formatNumber(entry.draft.amount ?? 0)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                  <ActionButton
+                    label={saving ? t('common_saving') : t('tx_multiSaveAll', { n: multiDrafts.filter((d) => d.selected).length })}
+                    onPress={saveMultiDrafts}
+                    disabled={saving || !eligibleWallets.length}
+                  />
+                </Card>
+              )}
+              {captured && (
+                <View style={[styles.capturedWrap, { backgroundColor: captured.draft.confidence === 'low' || captured.draft.amount === null ? colors.redBg : colors.greenBg }]}>
+                  <View style={styles.captured}>
+                    <Sparkles size={18} color={captured.draft.confidence === 'low' || captured.draft.amount === null ? colors.red : colors.green} />
+                    <View style={styles.capturedText}>
+                      <Text accessibilityLiveRegion="polite" style={[styles.capturedTitle, { color: colors.textPrimary }]}>
+                        {captured.draft.amount === null
+                          ? 'Nominal belum terbaca. Isi nominalnya, lalu periksa kolom lain.'
+                          : captured.draft.confidence === 'low'
+                            ? `Terisi dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}, tetapi kurang yakin. Periksa nominal dan kategori.`
+                            : `Terisi otomatis dari ${captured.kind === 'receipt' ? 'nota' : 'suara'}. Periksa lalu simpan.`}
+                      </Text>
+                      {!!captured.draft.transcript && <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>“{captured.draft.transcript}”</Text>}
+                      {!!captured.draft.merchant && captured.kind === 'receipt' && <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>{captured.draft.merchant}</Text>}
                     </View>
+                    {!locked && (
+                      <View style={styles.capturedActions}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={captured.kind === 'receipt' ? 'Foto nota lagi' : 'Rekam ulang'}
+                          onPress={() => {
+                            tapLight();
+                            setCaptured(null);
+                            setManualOverride(false);
+                            setRedoKey((k) => k + 1);
+                          }}
+                          hitSlop={4}
+                          style={[styles.redo, { backgroundColor: colors.bgCard }]}
+                        >
+                          <RotateCcw size={16} color={colors.textPrimary} />
+                        </Pressable>
+                      </View>
+                    )}
+                  </View>
+                  {captured.kind === 'voice' && !!captured.meta?.audioUri && (
+                    <VoiceAudioPreview
+                      uri={captured.meta.audioUri}
+                      durationMs={captured.meta.audioDurationMs}
+                      waveform={captured.meta.waveform}
+                    />
+                  )}
+                  {captured.kind === 'receipt' && confirmedReceipt && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t('receipt_viewPhoto')}
+                      onPress={() => { tapLight(); setLightboxOpen(true); }}
+                      style={[styles.receiptCompareBtn, { backgroundColor: colors.bgCard, borderColor: colors.border }]}
+                    >
+                      <View style={styles.receiptThumbBox}>
+                        <Image
+                          source={{ uri: confirmedReceipt.uri }}
+                          resizeMode="cover"
+                          style={[
+                            styles.receiptThumbImg,
+                            confirmedReceipt.rotation ? { transform: [{ rotate: `${confirmedReceipt.rotation}deg` }] } : null,
+                          ]}
+                        />
+                      </View>
+                      <View style={styles.capturedText}>
+                        <Text style={[styles.receiptCompareTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>
+                          {t('receipt_viewPhoto')}
+                        </Text>
+                        <Text numberOfLines={1} style={[financeStyles.muted, { color: colors.textSecondary }]}>
+                          {t('receipt_zoomHint')}
+                        </Text>
+                      </View>
+                      <View style={[styles.zoomIconCircle, { backgroundColor: colors.accentSoft }]}>
+                        <Maximize2 size={15} color={colors.accent} />
+                      </View>
+                    </Pressable>
                   )}
                 </View>
               )}
@@ -412,41 +583,117 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                         accessibilityRole="radio"
                         accessibilityState={{ selected, disabled: locked }}
                         disabled={locked}
-                        onPress={() => { if (!selected) update({ type: kind, category: '' }); }}
+                        onPress={() => { if (!selected) { tapLight(); update({ type: kind, category: '' }); } }}
                         style={[styles.segmentItem, selected && { backgroundColor: kind === 'expense' ? colors.red : colors.green }]}
                       >
-                        <Text style={[styles.segmentText, { color: selected ? (colors.dark ? '#170A12' : '#FFFFFF') : colors.textSecondary }]}>{kind === 'expense' ? 'Pengeluaran' : 'Pemasukan'}</Text>
+                        <Text style={[styles.segmentText, { color: selected ? (colors.dark ? '#170A12' : '#FFFFFF') : colors.textSecondary }]}>{kind === 'expense' ? t('tx_expense') : t('tx_income')}</Text>
                       </Pressable>
                     );
                   })}
                 </View>
-                <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>Nominal</Text>
-                <View style={styles.amountRow}>
-                  <Text style={[styles.amountPrefix, { color: draft.type === 'income' ? colors.green : colors.red }]}>{draft.type === 'expense' ? '−Rp' : '+Rp'}</Text>
-                  <TextInput
-                    accessibilityLabel="Nominal dalam Rupiah"
-                    value={draft.amount}
-                    onChangeText={(raw) => update({ amount: formatLiveRupiahInput(raw) })}
-                    maxLength={26}
-                    keyboardType="numeric"
-                    placeholder="0"
-                    placeholderTextColor={colors.textMuted}
-                    style={[styles.amountInput, { color: colors.textPrimary }, Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null]}
-                    editable={!locked}
-                  />
+                <View style={styles.amountHeaderRow}>
+                  <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>{t('tx_amount')}</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('tx_calcToggle')}
+                    accessibilityState={{ expanded: calcOpen }}
+                    disabled={locked}
+                    hitSlop={8}
+                    onPress={() => {
+                      tapLight();
+                      setCalcOpen((v) => {
+                        if (!v) setCalcExpr(draft.amount);
+                        return !v;
+                      });
+                    }}
+                    style={[styles.calcToggle, { backgroundColor: calcOpen ? colors.accentSoft : colors.bgInput, borderColor: calcOpen ? colors.accent : colors.border }]}
+                  >
+                    <Calculator size={14} color={calcOpen ? colors.accent : colors.textSecondary} />
+                    <Text style={[styles.calcToggleText, { color: calcOpen ? colors.accent : colors.textSecondary, fontFamily: colors.fontBold }]}>{t('tx_calcToggle')}</Text>
+                  </Pressable>
                 </View>
+                {calcOpen ? (
+                  <View style={styles.calcWrap}>
+                    <TextInput
+                      accessibilityLabel={t('tx_calcToggle')}
+                      value={calcExpr}
+                      onChangeText={(raw) => { setCalcExpr(raw); setError(''); }}
+                      placeholder="25.000 + 18.500"
+                      placeholderTextColor={colors.textMuted}
+                      onSubmitEditing={applyCalculator}
+                      editable={!locked}
+                      style={[styles.calcInput, { color: colors.textPrimary, backgroundColor: colors.bgInput, borderColor: colors.accent }, Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null]}
+                    />
+                    <View style={styles.quickAmtRow}>
+                      {([' + ', ' - ', ' × ', ' ÷ '] as const).map((op) => (
+                        <Pressable
+                          key={op}
+                          accessibilityRole="button"
+                          onPress={() => { tapLight(); setCalcExpr((prev) => `${prev}${op}`); }}
+                          style={[styles.calcKey, { backgroundColor: colors.bgInput, borderColor: colors.border }]}
+                        >
+                          <Text style={[styles.calcKeyText, { color: colors.accent, fontFamily: colors.fontBold }]}>{op.trim()}</Text>
+                        </Pressable>
+                      ))}
+                      {([2, 3] as const).map((div) => (
+                        <Pressable
+                          key={div}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${t('tx_splitPerPerson')} ÷${div}`}
+                          onPress={() => {
+                            const per = splitAmount(calcExpr || draft.amount, div);
+                            if (per) {
+                              tapLight();
+                              update({ amount: per });
+                              setCalcExpr(per);
+                              setCalcOpen(false);
+                            } else {
+                              setError(t('tx_calcInvalid'));
+                            }
+                          }}
+                          style={[styles.calcKey, { backgroundColor: colors.bgInput, borderColor: colors.border }]}
+                        >
+                          <Text style={[styles.calcKeyText, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>÷{div}</Text>
+                        </Pressable>
+                      ))}
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={applyCalculator}
+                        style={[styles.calcKey, { backgroundColor: colors.accent, borderColor: colors.accent }]}
+                      >
+                        <Text style={[styles.calcKeyText, { color: colors.onAccent, fontFamily: colors.fontBold }]}>=</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.amountRow}>
+                    <Text style={[styles.amountPrefix, { color: draft.type === 'income' ? colors.green : colors.red }]}>{draft.type === 'expense' ? '−Rp' : '+Rp'}</Text>
+                    <TextInput
+                      accessibilityLabel="Nominal dalam Rupiah"
+                      value={draft.amount}
+                      onChangeText={(raw) => update({ amount: formatLiveRupiahInput(raw) })}
+                      maxLength={26}
+                      keyboardType="numeric"
+                      placeholder="0"
+                      placeholderTextColor={colors.textMuted}
+                      style={[styles.amountInput, { color: colors.textPrimary }, Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null]}
+                      editable={!locked}
+                    />
+                  </View>
+                )}
                 <View style={styles.quickAmtRow}>
                   {([
-                    ['+10rb', () => update({ amount: addQuickRupiah(draft.amount, 10_000) })],
-                    ['+25rb', () => update({ amount: addQuickRupiah(draft.amount, 25_000) })],
-                    ['+50rb', () => update({ amount: addQuickRupiah(draft.amount, 50_000) })],
-                    ['+100rb', () => update({ amount: addQuickRupiah(draft.amount, 100_000) })],
-                    ['000', () => update({ amount: appendThousands(draft.amount) })],
+                    ['+10rb', () => { tapLight(); update({ amount: addQuickRupiah(draft.amount, 10_000) }); }],
+                    ['+25rb', () => { tapLight(); update({ amount: addQuickRupiah(draft.amount, 25_000) }); }],
+                    ['+50rb', () => { tapLight(); update({ amount: addQuickRupiah(draft.amount, 50_000) }); }],
+                    ['+100rb', () => { tapLight(); update({ amount: addQuickRupiah(draft.amount, 100_000) }); }],
+                    ['000', () => { tapLight(); update({ amount: appendThousands(draft.amount) }); }],
                   ] as const).map(([chipLabel, onTap]) => (
                     <Pressable
                       key={chipLabel}
                       accessibilityRole="button"
                       disabled={locked}
+                      hitSlop={4}
                       onPress={onTap}
                       style={({ pressed }) => [
                         styles.quickAmtChip,
@@ -462,10 +709,10 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                 </View>
               </Card>
               <View style={financeStyles.field}>
-                <Text style={label}>Kategori</Text>
+                <Text style={label}>{t('tx_category')}</Text>
                 {topCategories.length > 0 && (
                   <View style={styles.freqWrap}>
-                    <Text style={[styles.freqLabel, { color: colors.textSecondary, fontFamily: colors.fontMedium }]}>Sering dipakai:</Text>
+                    <Text style={[styles.freqLabel, { color: colors.textSecondary, fontFamily: colors.fontMedium }]}>{t('tx_frequent')}</Text>
                     <View style={financeStyles.choices}>
                       {topCategories.map((catName) => (
                         <Choice
@@ -473,7 +720,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                           label={catName}
                           selected={draft.category === catName}
                           disabled={locked}
-                          onPress={() => update({ category: catName })}
+                          onPress={() => { tapLight(); update({ category: catName }); }}
                         />
                       ))}
                     </View>
@@ -489,7 +736,7 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
                         accessibilityLabel={name}
                         accessibilityState={{ selected, disabled: locked }}
                         disabled={locked}
-                        onPress={() => update({ category: name })}
+                        onPress={() => { tapLight(); update({ category: name }); }}
                         style={[styles.cat, position % 4 !== 3 && styles.catGap, { backgroundColor: selected ? colors.accentSoft : colors.bgCard, borderColor: selected ? colors.accent : 'transparent' }]}
                       >
                         <CategoryIcon name={name} type={draft.type} size={32} />
@@ -602,22 +849,70 @@ export default function TransactionFormScreen({ navigation, route }: Props) {
         </KeyboardAvoidingView>
       </Animated.View>
       {confirmDelete && <ConfirmDialog title="Hapus transaksi?" message="Transaksi akan dihapus dan saldo dompet dihitung kembali." action="Hapus transaksi" busy={deleting} onConfirm={remove} onCancel={() => setConfirmDelete(false)} />}
+      <ReceiptLightboxModal
+        visible={lightboxOpen}
+        receipt={confirmedReceipt}
+        summary={{
+          merchant: captured?.draft.merchant || draft.notes || null,
+          amountText: draft.amount ? `${draft.type === 'income' ? '+' : '−'}Rp${draft.amount}` : null,
+          date: draft.date || null,
+        }}
+        onRotate={confirmedReceipt ? () => setReceiptRotation(nextRotationDeg(confirmedReceipt.rotation ?? 0)) : undefined}
+        onClose={() => setLightboxOpen(false)}
+      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   form: { paddingBottom: 24 },
-  captured: { flexDirection: 'row', gap: 10, padding: 12, borderRadius: radius.control + 2, alignItems: 'flex-start' },
+  capturedWrap: { padding: 12, borderRadius: radius.control + 2, gap: 10 },
+  captured: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   capturedText: { flex: 1, gap: 3 },
   capturedTitle: { fontFamily: fonts.semibold, fontSize: 13.5, lineHeight: 19 },
   capturedActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  redo: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  redo: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  receiptCompareBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 8,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    minHeight: 60,
+  },
+  receiptThumbBox: {
+    width: 44,
+    height: 54,
+    borderRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: '#0B0B14',
+  },
+  receiptThumbImg: { width: '100%', height: '100%' },
+  receiptCompareTitle: { fontSize: 13 },
+  zoomIconCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   amountBox: { gap: 6, padding: 13 },
   segment: { flexDirection: 'row', borderRadius: radius.chip, padding: 3 },
-  segmentItem: { flex: 1, minHeight: 36, borderRadius: radius.chip, alignItems: 'center', justifyContent: 'center' },
+  segmentItem: { flex: 1, minHeight: 42, borderRadius: radius.chip, alignItems: 'center', justifyContent: 'center' },
   segmentText: { fontFamily: fonts.bold, fontSize: 13.5 },
-  amountLabel: { fontFamily: fonts.medium, fontSize: 12, marginTop: 4 },
+  amountHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 },
+  amountLabel: { fontFamily: fonts.medium, fontSize: 12 },
+  calcToggle: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.chip, borderWidth: 1, minHeight: 34 },
+  calcToggleText: { fontSize: 11.5 },
+  calcWrap: { gap: 8 },
+  calcInput: { borderWidth: 1.5, borderRadius: radius.control, paddingHorizontal: 12, paddingVertical: 10, fontFamily: fonts.bold, fontSize: 20, fontVariant: ['tabular-nums'] },
+  calcKey: { minWidth: 42, minHeight: 38, borderRadius: radius.control, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
+  calcKeyText: { fontSize: 15 },
+  multiCard: { gap: 10 },
+  multiHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  multiRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: radius.control, borderWidth: 1 },
+  multiCheck: { width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   amountRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   amountPrefix: { fontFamily: fonts.bold, fontSize: 19 },
   amountInput: { flex: 1, minWidth: 0, fontFamily: fonts.display, fontSize: 30, letterSpacing: -0.6, paddingVertical: 2, fontVariant: ['tabular-nums'] },
@@ -626,8 +921,8 @@ const styles = StyleSheet.create({
   cat: { width: '23.5%', minHeight: 72, borderRadius: radius.control, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 3, paddingVertical: 7 },
   catText: { fontFamily: fonts.semibold, fontSize: 11, textAlign: 'center', lineHeight: 13 },
   quickAmtRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
-  quickAmtChip: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.chip, borderWidth: 1 },
-  quickAmtText: { fontSize: 11.5 },
+  quickAmtChip: { paddingHorizontal: 11, paddingVertical: 8, minHeight: 36, borderRadius: radius.chip, borderWidth: 1, justifyContent: 'center' },
+  quickAmtText: { fontSize: 12 },
   freqWrap: { gap: 4, marginBottom: 2 },
   freqLabel: { fontSize: 11.5 },
   stickyFooter: { borderTopWidth: 1, paddingHorizontal: 14, paddingTop: 8 },
@@ -635,5 +930,5 @@ const styles = StyleSheet.create({
   stickySummary: { flex: 1, minWidth: 0, gap: 1 },
   stickyAmount: { fontSize: 14.5, fontVariant: ['tabular-nums'] },
   stickyMeta: { fontSize: 11 },
-  trashBtn: { width: 42, height: 42, borderRadius: radius.control, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  trashBtn: { width: 44, height: 44, borderRadius: radius.control, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
 });

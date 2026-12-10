@@ -1,22 +1,32 @@
 import React, { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
+  Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ChevronLeft, ChevronRight, Download, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, Download, RefreshCw, Share2, TrendingDown, TrendingUp, X } from 'lucide-react-native';
 import DatePickerField from '../components/DatePickerField';
-import { Card, surfaceWebStyle } from '../components/FinanceUI';
+import { ActionButton, Card, surfaceWebStyle } from '../components/FinanceUI';
+import { ReportSkeleton } from '../components/Skeleton';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import type { TranslationKey } from '../context/LanguageContext';
+import { usePrivacy } from '../context/PrivacyContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
+import { useToast } from '../context/ToastContext';
 import {
+  canAdvanceReportPeriod,
   getCustomReportRange,
   getReportRange,
   reportDateFields,
@@ -27,6 +37,7 @@ import {
 } from '../lib/report';
 import { exportReportCsv, fetchReport, fetchReportAccounts } from '../lib/reportData';
 import type { PeriodComparison } from '../lib/insights';
+import { tapLight } from '../lib/haptics';
 import { fonts } from '../constants/type';
 import { GradientCard, Nominal } from '../components/Money';
 import { useCustomCategoryVersion } from '../lib/customCategoryRegistry';
@@ -35,6 +46,7 @@ import { PieChart } from '../components/PieChart';
 import { CategoryIcon, categoryLook } from '../components/CategoryIcon';
 import { WalletBadge } from '../components/WalletNote';
 import type { ReportTransaction } from '../lib/report';
+import type { MainTabParamList } from '../navigation/MainTabNavigator';
 
 const periods: { value: ReportPeriod; key: TranslationKey }[] = [
   { value: 'daily', key: 'report_daily' },
@@ -93,8 +105,11 @@ function useReportResource<T>(
 
 export default function ReportScreen() {
   const { user } = useAuth();
-  const { colors, formatCurrency, formatNumber } = useTheme();
-  const { t } = useLanguage();
+  const { colors, formatNumber } = useTheme();
+  const { locale, t } = useLanguage();
+  const { showAmounts, hiddenMask } = usePrivacy();
+  const { showToast } = useToast();
+  const tabNav = useNavigation<BottomTabNavigationProp<MainTabParamList>>();
   const [selection, setSelection] = useState<{ period: ReportPeriod; range: ReportRange }>(() => ({
     period: 'monthly',
     range: getReportRange('monthly', new Date()),
@@ -106,6 +121,8 @@ export default function ReportScreen() {
   const [exporting, setExporting] = useState(false);
   const [failedExport, setFailedExport] = useState<{ key: string; message: string }>();
   const [scrubbingPie, setScrubbingPie] = useState(false);
+  const [wrapOpen, setWrapOpen] = useState(false);
+  const [wrapHideMoney, setWrapHideMoney] = useState(false);
   const exportInProgress = useRef(false);
 
   const owner = user?.id;
@@ -123,17 +140,19 @@ export default function ReportScreen() {
     ? requestedAccount
     : null;
   const { period, range } = selection;
-  const reportKey = JSON.stringify([owner, accountId, period, range.start, range.end]);
+  const reportKey = JSON.stringify([owner, accountId, period, range.start, range.end, locale]);
   const loadReport = useCallback((userId: string, signal: AbortSignal) => {
     const force = forceReportRef.current;
     forceReportRef.current = false;
-    return fetchReport(userId, accountId, period, range, signal, force);
-  }, [accountId, period, range]);
+    return fetchReport(userId, accountId, period, range, signal, force, locale);
+  }, [accountId, period, range, locale]);
   const report = useReportResource(owner, reportKey, revision, loadReport);
   const snapshot = report.last?.data;
   const matchesFilters = report.last?.key === reportKey;
   const canExport = Boolean(matchesFilters && !report.pending && snapshot?.transactions.length && !exporting);
+  const canAdvance = canAdvanceReportPeriod(period, range);
   const dates = reportDateFields(range);
+  const show = (val: number) => (showAmounts ? formatNumber(val) : hiddenMask);
 
   const retry = () => {
     forceAccountsRef.current = true;
@@ -185,11 +204,78 @@ export default function ReportScreen() {
   const oldWallet = snapshot?.accountId
     ? wallets?.find(wallet => wallet.id === snapshot.accountId)?.name ?? snapshot.transactions[0]?.account ?? 'Dompet terpilih'
     : 'Semua dompet';
-  const oldSelection = snapshot && `${reportRangeLabel(snapshot.period, snapshot.range)} · ${oldWallet}`;
+  const oldSelection = snapshot && `${reportRangeLabel(snapshot.period, snapshot.range, locale)} · ${oldWallet}`;
+
+  function drillDownCategory(categoryName: string, txKind: 'income' | 'expense') {
+    tapLight();
+    tabNav.navigate('Riwayat', {
+      screen: 'TransactionsList',
+      params: {
+        accountId: accountId ?? undefined,
+        category: categoryName,
+        kind: txKind,
+        at: Date.now(),
+      },
+    });
+  }
+
+  async function shareMonthlyWrap() {
+    if (!snapshot) return;
+    const label = reportRangeLabel(snapshot.period, snapshot.range, locale);
+    const totalOut = snapshot.expense;
+    const savingsRate = snapshot.income > 0 ? Math.round(((snapshot.income - snapshot.expense) / snapshot.income) * 100) : null;
+    const catMap = new Map<string, number>();
+    for (const tx of snapshot.transactions) {
+      if (tx.type !== 'expense') continue;
+      catMap.set(tx.category, (catMap.get(tx.category) ?? 0) + tx.amount);
+    }
+    const topCats = [...catMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+    const topLines = topCats.map(([cat, amt], idx) => {
+      const pct = totalOut > 0 ? Math.round((amt / totalOut) * 100) : 0;
+      return wrapHideMoney
+        ? `${idx + 1}. ${cat}: ${pct}%`
+        : `${idx + 1}. ${cat}: Rp${formatNumber(amt)} (${pct}%)`;
+    });
+
+    const lines = [
+      `📊 UangQ · ${label}`,
+      savingsRate !== null ? (savingsRate >= 0 ? `💚 ${t('report_savingsRate', { pct: savingsRate })}` : `🔻 ${t('report_deficitRate', { pct: Math.abs(savingsRate) })}`) : '',
+      !wrapHideMoney ? `⬆️ ${t('common_income')}: +Rp${formatNumber(snapshot.income)}` : '',
+      !wrapHideMoney ? `⬇️ ${t('common_expense')}: −Rp${formatNumber(snapshot.expense)}` : '',
+      topLines.length ? `\n${t('report_categoryShare')}:\n${topLines.join('\n')}` : '',
+    ].filter(Boolean).join('\n');
+
+    if (Platform.OS === 'web') {
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          await navigator.share({ title: `UangQ · ${label}`, text: lines });
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(lines);
+          showToast(t('report_wrapCopied'));
+          return;
+        }
+      } catch {
+        // User cancelled share or clipboard unavailable; try Share fallback below.
+      }
+    }
+    try {
+      await Share.share({ message: lines });
+    } catch {
+      // Ignore user cancel.
+    }
+  }
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bgScreen }]} edges={['top']}>
-      <ScrollView scrollEnabled={!scrubbingPie} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
+      <ScrollView
+        scrollEnabled={!scrubbingPie}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        showsHorizontalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={report.pending && !!snapshot} onRefresh={retry} tintColor={colors.accent} colors={[colors.accent]} />}
+      >
         <View style={styles.content}>
           <View style={styles.heading}>
             <Text accessibilityRole="header" style={[styles.pageTitle, { color: colors.textPrimary, fontFamily: colors.fontDisplay }]}>
@@ -200,7 +286,7 @@ export default function ReportScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="Perbarui laporan"
                 disabled={report.pending || accounts.pending}
-                onPress={retry}
+                onPress={() => { tapLight(); retry(); }}
                 style={[styles.iconButton, { backgroundColor: colors.bgCard, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}
               >
                 <RefreshCw size={18} color={report.pending || accounts.pending ? colors.textMuted : colors.textPrimary} />
@@ -210,18 +296,24 @@ export default function ReportScreen() {
 
           <View style={styles.chips}>
             {periods.map(item => (
-              <FilterChip key={item.value} label={t(item.key)} selected={period === item.value} onPress={() => selectPeriod(item.value)} />
+              <FilterChip key={item.value} label={t(item.key)} selected={period === item.value} onPress={() => { tapLight(); selectPeriod(item.value); }} />
             ))}
           </View>
           <View style={[styles.periodNav, { backgroundColor: colors.bgCard, borderRadius: colors.cardRadius, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Periode sebelumnya" onPress={() => movePeriod(-1)} style={styles.iconButton}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Periode sebelumnya" onPress={() => { tapLight(); movePeriod(-1); }} style={styles.iconButton}>
               <ChevronLeft size={20} color={colors.textPrimary} />
             </Pressable>
             <Text accessibilityLiveRegion="polite" style={[styles.periodTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>
-              {reportRangeLabel(period, range)}
+              {reportRangeLabel(period, range, locale)}
             </Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="Periode berikutnya" onPress={() => movePeriod(1)} style={styles.iconButton}>
-              <ChevronRight size={20} color={colors.textPrimary} />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Periode berikutnya"
+              disabled={!canAdvance}
+              onPress={() => { tapLight(); movePeriod(1); }}
+              style={[styles.iconButton, !canAdvance && styles.disabled]}
+            >
+              <ChevronRight size={20} color={canAdvance ? colors.textPrimary : colors.textMuted} />
             </Pressable>
           </View>
 
@@ -294,11 +386,12 @@ export default function ReportScreen() {
           )}
 
           {!owner && <ReportStatus message="Masuk untuk melihat laporan keuangan." />}
-          {report.pending && (
+          {report.pending && !snapshot && <ReportSkeleton />}
+          {report.pending && snapshot && (
             <ReportStatus
               message={oldSelection && !matchesFilters
                 ? `Memuat laporan. Sementara ini menampilkan ${oldSelection}.`
-                : snapshot ? 'Memperbarui laporan…' : 'Memuat laporan…'}
+                : 'Memperbarui laporan…'}
               busy
             />
           )}
@@ -317,19 +410,19 @@ export default function ReportScreen() {
                 <GradientCard waveKey={`${reportKey}-${revision}`}>
                   <Text style={[styles.noteLabel, { color: colors.noteSoft, fontFamily: colors.fontMedium }]}>{t('report_netFlow')}</Text>
                   <Nominal
-                    value={formatNumber(Math.abs(snapshot.income - snapshot.expense))}
+                    value={show(Math.abs(snapshot.income - snapshot.expense))}
                     sign={snapshot.income - snapshot.expense < 0 ? '−' : '+'}
                     color={colors.noteInk}
                     max={36}
                     highlight
-                    scramble
+                    scramble={showAmounts}
                     scrambleKey={`${reportKey}-${revision}`}
                     scrambleDelay={100}
                     scrambleDuration={760}
                   />
                   <View style={styles.summary}>
-                    <SummaryTile label={t('common_income')} value={`+${formatNumber(snapshot.income)}`} scrambleKey={`${reportKey}-${revision}-in`} />
-                    <SummaryTile label={t('common_expense')} value={`−${formatNumber(snapshot.expense)}`} scrambleKey={`${reportKey}-${revision}-out`} />
+                    <SummaryTile label={t('common_income')} value={`+${show(snapshot.income)}`} scrambleKey={`${reportKey}-${revision}-in`} active={showAmounts} />
+                    <SummaryTile label={t('common_expense')} value={`−${show(snapshot.expense)}`} scrambleKey={`${reportKey}-${revision}-out`} active={showAmounts} />
                   </View>
                 </GradientCard>
               </Entrance>
@@ -341,41 +434,103 @@ export default function ReportScreen() {
               {snapshot.transactions.length > 0 ? (
                 <>
                   <Entrance delay={80} distance={12} duration={320} playKey={owner}>
-                    <Pressable
-                      accessibilityRole="button"
-                      aria-busy={exporting}
-                      disabled={!canExport}
-                      onPress={download}
-                      style={[styles.exportButton, { backgroundColor: colors.bgCard, borderRadius: colors.controlRadius, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors), !canExport && styles.disabled]}
-                    >
-                      {exporting ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <Download size={18} color={colors.textPrimary} />}
-                      <Text style={[styles.buttonText, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{exporting ? t('common_processing') : t('report_exportCsv')}</Text>
-                      <Text style={[styles.label, { color: colors.textSecondary, fontFamily: colors.fontMedium }]}>{snapshot.transactions.length}</Text>
-                    </Pressable>
+                    <View style={styles.exportRow}>
+                      <Pressable
+                        accessibilityRole="button"
+                        aria-busy={exporting}
+                        disabled={!canExport}
+                        onPress={download}
+                        style={[styles.exportButton, { flex: 1, backgroundColor: colors.bgCard, borderRadius: colors.controlRadius, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors), !canExport && styles.disabled]}
+                      >
+                        {exporting ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <Download size={18} color={colors.textPrimary} />}
+                        <Text style={[styles.buttonText, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{exporting ? t('common_processing') : t('report_exportCsv')}</Text>
+                        <Text style={[styles.label, { color: colors.textSecondary, fontFamily: colors.fontMedium }]}>{snapshot.transactions.length}</Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => { tapLight(); setWrapOpen(true); }}
+                        style={[styles.exportButton, { backgroundColor: colors.accentSoft, borderRadius: colors.controlRadius, borderColor: colors.accent, borderWidth: 1 }]}
+                      >
+                        <Share2 size={17} color={colors.accent} />
+                        <Text style={[styles.buttonText, { color: colors.accent, fontFamily: colors.fontBold }]}>{t('report_shareWrap')}</Text>
+                      </Pressable>
+                    </View>
                   </Entrance>
                   {failedExport?.key === reportKey && <ReportStatus message={failedExport.message} />}
                   <Entrance delay={120} distance={16} duration={380} playKey={owner}>
-                    <CashFlowRatioCard income={snapshot.income} expense={snapshot.expense} onScrubChange={setScrubbingPie} />
+                    <CashFlowRatioCard income={snapshot.income} expense={snapshot.expense} showAmounts={showAmounts} hiddenMask={hiddenMask} onScrubChange={setScrubbingPie} />
                   </Entrance>
                   <Entrance delay={180} distance={16} duration={380} playKey={owner}>
-                    <CashFlowChart buckets={snapshot.buckets} />
+                    <CashFlowChart buckets={snapshot.buckets} showAmounts={showAmounts} hiddenMask={hiddenMask} />
                   </Entrance>
                   <Entrance delay={240} distance={16} duration={380} playKey={owner}>
-                    <CategoryBreakdown transactions={snapshot.transactions} onScrubChange={setScrubbingPie} />
+                    <CategoryBreakdown transactions={snapshot.transactions} showAmounts={showAmounts} hiddenMask={hiddenMask} onScrubChange={setScrubbingPie} onDrillDown={drillDownCategory} />
                   </Entrance>
                   {accountId === null && (
                     <Entrance delay={300} distance={16} duration={380} playKey={owner}>
-                      <WalletBreakdown transactions={snapshot.transactions} wallets={wallets} />
+                      <WalletBreakdown transactions={snapshot.transactions} wallets={wallets} showAmounts={showAmounts} hiddenMask={hiddenMask} />
                     </Entrance>
                   )}
                 </>
               ) : (
-                <ReportStatus message={wallets?.length === 0 ? 'Belum ada dompet.' : 'Tidak ada transaksi untuk periode dan dompet ini.'} />
+                <ReportStatus message={wallets?.length === 0 ? 'Belum ada dompet.' : t('report_empty')} />
               )}
             </>
           )}
         </View>
       </ScrollView>
+      {wrapOpen && snapshot && (
+        <Modal visible transparent animationType="fade" onRequestClose={() => setWrapOpen(false)}>
+          <Pressable accessibilityLabel={t('common_close')} style={styles.wrapScrim} onPress={() => setWrapOpen(false)} />
+          <View style={styles.wrapCenter} pointerEvents="box-none">
+            <View
+              accessibilityViewIsModal
+              style={[
+                styles.wrapModal,
+                {
+                  backgroundColor: colors.bgModal,
+                  borderRadius: colors.cardRadius + 4,
+                  borderColor: colors.surfaceBorderWidth > 0 ? colors.surfaceBorder : colors.border,
+                  borderWidth: Math.max(1, colors.surfaceBorderWidth),
+                },
+                surfaceWebStyle(colors),
+              ]}
+            >
+              <View style={styles.wrapHead}>
+                <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary, fontFamily: colors.fontDisplay }]}>
+                  {t('report_wrapTitle')}
+                </Text>
+                <Pressable accessibilityRole="button" accessibilityLabel={t('common_close')} onPress={() => setWrapOpen(false)} hitSlop={8} style={styles.iconButton}>
+                  <X size={18} color={colors.textPrimary} />
+                </Pressable>
+              </View>
+              <GradientCard waveKey={`wrap-${reportKey}`}>
+                <Text style={[styles.noteLabel, { color: colors.noteSoft }]}>{reportRangeLabel(snapshot.period, snapshot.range, locale)}</Text>
+                <Nominal
+                  value={wrapHideMoney || !showAmounts ? hiddenMask : formatNumber(Math.abs(snapshot.income - snapshot.expense))}
+                  sign={wrapHideMoney || !showAmounts ? undefined : (snapshot.income - snapshot.expense < 0 ? '−' : '+')}
+                  color={colors.noteInk}
+                  max={28}
+                />
+                <View style={styles.summary}>
+                  <SummaryTile label={t('common_income')} value={wrapHideMoney || !showAmounts ? hiddenMask : `+${formatNumber(snapshot.income)}`} active={false} />
+                  <SummaryTile label={t('common_expense')} value={wrapHideMoney || !showAmounts ? hiddenMask : `−${formatNumber(snapshot.expense)}`} active={false} />
+                </View>
+              </GradientCard>
+              <View style={styles.wrapToggleRow}>
+                <Text style={[styles.label, { flex: 1, color: colors.textSecondary, fontFamily: colors.fontMedium }]}>{t('report_wrapHideAmounts')}</Text>
+                <Switch
+                  value={wrapHideMoney}
+                  onValueChange={setWrapHideMoney}
+                  trackColor={{ false: colors.border, true: colors.accent }}
+                  thumbColor={colors.onAccent}
+                />
+              </View>
+              <ActionButton label={t('report_wrapShare')} onPress={() => { void shareMonthlyWrap(); }} icon={<Share2 size={16} color={colors.onAccent} />} />
+            </View>
+          </View>
+        </Modal>
+      )}
     </SafeAreaView>
   );
 }
@@ -420,7 +575,7 @@ function ReportStatus({ message, busy, onRetry }: { message: string; busy?: bool
   );
 }
 
-function SummaryTile({ label, value, scrambleKey }: { label: string; value: string; scrambleKey?: string }) {
+function SummaryTile({ label, value, scrambleKey, active = true }: { label: string; value: string; scrambleKey?: string; active?: boolean }) {
   const { colors } = useTheme();
   return (
     <View
@@ -436,6 +591,7 @@ function SummaryTile({ label, value, scrambleKey }: { label: string; value: stri
       <Text style={[styles.label, { color: colors.noteSoft, fontFamily: colors.fontMedium }]}>{label}</Text>
       <ScrambleText
         text={value}
+        active={active}
         triggerKey={scrambleKey}
         delay={160}
         duration={640}
@@ -529,13 +685,18 @@ function PeriodComparisonCard({ comparison }: { comparison: PeriodComparison }) 
 function CashFlowRatioCard({
   income,
   expense,
+  showAmounts,
+  hiddenMask,
   onScrubChange,
 }: {
   income: number;
   expense: number;
+  showAmounts: boolean;
+  hiddenMask: string;
   onScrubChange?: (scrubbing: boolean) => void;
 }) {
   const { colors, formatNumber } = useTheme();
+  const { t } = useLanguage();
   const [selectedRatio, setSelectedRatio] = useState<number | null>(null);
   const totalFlow = income + expense;
   if (totalFlow <= 0) return null;
@@ -546,11 +707,11 @@ function CashFlowRatioCard({
   return (
     <Card style={styles.chart}>
       <View style={styles.ratioHeader}>
-        <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>Rasio arus kas</Text>
+        <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{t('report_cashflowRatio')}</Text>
         {savingsRate !== null && (
           <View style={[styles.ratioPill, { backgroundColor: savingsRate >= 0 ? colors.greenBg : colors.redBg }]}>
             <Text style={[styles.ratioPillText, { color: savingsRate >= 0 ? colors.green : colors.red }]}>
-              {savingsRate >= 0 ? `Hemat ${savingsRate}%` : `Defisit ${Math.abs(savingsRate)}%`}
+              {savingsRate >= 0 ? t('report_savingsRate', { pct: savingsRate }) : t('report_deficitRate', { pct: Math.abs(savingsRate) })}
             </Text>
           </View>
         )}
@@ -560,13 +721,13 @@ function CashFlowRatioCard({
           <PieChart
             size={94}
             innerRadiusRatio={0}
-            interactionMode="hold"
+            interactionMode="tap-and-hold"
             selectedIndex={selectedRatio}
             onChangeSelection={setSelectedRatio}
             onScrubChange={onScrubChange}
             slices={[
-              { id: 'income', label: 'Pemasukan', value: income, color: colors.green },
-              { id: 'expense', label: 'Pengeluaran', value: expense, color: colors.red },
+              { id: 'income', label: t('common_income'), value: income, color: colors.green },
+              { id: 'expense', label: t('common_expense'), value: expense, color: colors.red },
             ]}
           />
         </ChartBloom>
@@ -574,16 +735,16 @@ function CashFlowRatioCard({
           <View style={[styles.ratioRow, selectedRatio === 0 && [styles.ratioRowActive, { backgroundColor: colors.greenBg }]]}>
             <View style={[styles.legendDot, { backgroundColor: colors.green }]} />
             <View style={styles.ratioText}>
-              <Text style={[styles.ratioLabel, { color: colors.textSecondary }]}>Pemasukan</Text>
-              <Text numberOfLines={1} style={[styles.ratioVal, { color: colors.textPrimary }]}>+Rp{formatNumber(income)}</Text>
+              <Text style={[styles.ratioLabel, { color: colors.textSecondary }]}>{t('common_income')}</Text>
+              <Text numberOfLines={1} style={[styles.ratioVal, { color: colors.textPrimary }]}>+Rp{showAmounts ? formatNumber(income) : hiddenMask}</Text>
             </View>
             <Text style={[styles.ratioPct, { color: colors.green }]}>{inPct}%</Text>
           </View>
           <View style={[styles.ratioRow, selectedRatio === 1 && [styles.ratioRowActive, { backgroundColor: colors.redBg }]]}>
             <View style={[styles.legendDot, { backgroundColor: colors.red }]} />
             <View style={styles.ratioText}>
-              <Text style={[styles.ratioLabel, { color: colors.textSecondary }]}>Pengeluaran</Text>
-              <Text numberOfLines={1} style={[styles.ratioVal, { color: colors.textPrimary }]}>−Rp{formatNumber(expense)}</Text>
+              <Text style={[styles.ratioLabel, { color: colors.textSecondary }]}>{t('common_expense')}</Text>
+              <Text numberOfLines={1} style={[styles.ratioVal, { color: colors.textPrimary }]}>−Rp{showAmounts ? formatNumber(expense) : hiddenMask}</Text>
             </View>
             <Text style={[styles.ratioPct, { color: colors.red }]}>{outPct}%</Text>
           </View>
@@ -593,13 +754,19 @@ function CashFlowRatioCard({
   );
 }
 
-/** Interactive pie chart & ranked category breakdown. Tap or drag any wedge to inspect it. */
+/** Interactive pie chart & ranked category breakdown. Tap or drag any wedge to inspect it, or drill down to History. */
 function CategoryBreakdown({
   transactions,
+  showAmounts,
+  hiddenMask,
   onScrubChange,
+  onDrillDown,
 }: {
   transactions: ReportTransaction[];
+  showAmounts: boolean;
+  hiddenMask: string;
   onScrubChange?: (scrubbing: boolean) => void;
+  onDrillDown: (category: string, kind: 'income' | 'expense') => void;
 }) {
   const { colors, formatNumber } = useTheme();
   const { t } = useLanguage();
@@ -630,10 +797,10 @@ function CategoryBreakdown({
   })();
 
   const activeSlice = selected !== null ? pieSlices[selected] : undefined;
-  const centerTitle = activeSlice ? compactFigure(activeSlice.value) : compactFigure(total);
+  const centerTitle = showAmounts ? (activeSlice ? compactFigure(activeSlice.value) : compactFigure(total)) : hiddenMask;
   const centerSubtitle = activeSlice
     ? `${activeSlice.label} · ${total > 0 ? Math.round((activeSlice.value / total) * 100) : 0}%`
-    : (kind === 'expense' ? 'Total keluar' : 'Total masuk');
+    : (kind === 'expense' ? t('common_expense') : t('common_income'));
 
   return (
     <Card style={styles.chart}>
@@ -645,10 +812,10 @@ function CategoryBreakdown({
               key={value}
               accessibilityRole="radio"
               accessibilityState={{ selected: kind === value }}
-              onPress={() => { setKind(value); setSelected(null); }}
+              onPress={() => { tapLight(); setKind(value); setSelected(null); }}
               style={[styles.miniItem, kind === value && { backgroundColor: colors.accent }]}
             >
-              <Text style={[styles.miniText, { color: kind === value ? colors.onAccent : colors.textSecondary }]}>{value === 'expense' ? 'Keluar' : 'Masuk'}</Text>
+              <Text style={[styles.miniText, { color: kind === value ? colors.onAccent : colors.textSecondary }]}>{value === 'expense' ? t('tx_expense') : t('tx_income')}</Text>
             </Pressable>
           ))}
         </View>
@@ -660,7 +827,7 @@ function CategoryBreakdown({
               <PieChart
                 size={168}
                 innerRadiusRatio={0.54}
-                interactionMode="hold"
+                interactionMode="tap-and-hold"
                 slices={pieSlices}
                 selectedIndex={selected}
                 onChangeSelection={setSelected}
@@ -669,39 +836,45 @@ function CategoryBreakdown({
                 centerSubtitle={centerSubtitle}
               />
             </ChartBloom>
-            <Text style={[styles.tapHint, { color: colors.textMuted }]}>Tahan & geser diagram untuk melihat rincian</Text>
+            <Text style={[styles.tapHint, { color: colors.textMuted }]}>Ketuk atau tahan diagram untuk melihat rincian</Text>
           </View>
           {rows.map(([label, entry], idx) => {
             const share = entry.amount / total;
             const color = categoryLook(label, kind).color;
             const isSelected = idx < pieSlices.length && selected === idx;
             return (
-              <Pressable
-                key={label}
-                accessibilityRole="button"
-                onPress={() => { if (idx < pieSlices.length) setSelected((prev) => (prev === idx ? null : idx)); }}
-                style={[styles.catRow, isSelected && [styles.catRowActive, { backgroundColor: colors.bgInput }]]}
-              >
-                <CategoryIcon name={label} type={kind} size={38} />
-                <View style={styles.catBody}>
-                  <View style={styles.catLine}>
-                    <Text numberOfLines={1} style={[styles.catName, { color: colors.textPrimary }]}>{label}</Text>
-                    <Text style={[styles.catPct, { color: colors.textPrimary }]}>{Math.round(share * 100)}%</Text>
+              <View key={label} style={[styles.catRowWrap, isSelected && { backgroundColor: colors.bgInput, borderRadius: 14 }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => { if (idx < pieSlices.length) setSelected((prev) => (prev === idx ? null : idx)); }}
+                  style={styles.catRow}
+                >
+                  <CategoryIcon name={label} type={kind} size={38} />
+                  <View style={styles.catBody}>
+                    <View style={styles.catLine}>
+                      <Text numberOfLines={1} style={[styles.catName, { color: colors.textPrimary }]}>{label}</Text>
+                      <Text style={[styles.catPct, { color: colors.textPrimary }]}>{Math.round(share * 100)}%</Text>
+                    </View>
+                    <View style={[styles.catTrack, { backgroundColor: colors.bgInput }]}>
+                      <View style={[styles.catBar, { width: `${Math.max(share * 100, 2)}%`, backgroundColor: color }]} />
+                    </View>
+                    <View style={styles.catMetaRow}>
+                      <Text style={[styles.catValue, { color: colors.textSecondary }]}>Rp{showAmounts ? formatNumber(entry.amount) : hiddenMask}</Text>
+                      <Text style={[styles.catCount, { color: colors.textMuted }]}>{t('report_txCount', { n: entry.count })}</Text>
+                    </View>
                   </View>
-                  <View style={[styles.catTrack, { backgroundColor: colors.bgInput }]}>
-                    <View style={[styles.catBar, { width: `${Math.max(share * 100, 2)}%`, backgroundColor: color }]} />
+                </Pressable>
+                {isSelected && (
+                  <View style={styles.drillRow}>
+                    <ActionButton size="sm" variant="secondary" label={t('report_drillDown')} onPress={() => onDrillDown(label, kind)} />
                   </View>
-                  <View style={styles.catMetaRow}>
-                    <Text style={[styles.catValue, { color: colors.textSecondary }]}>Rp{formatNumber(entry.amount)}</Text>
-                    <Text style={[styles.catCount, { color: colors.textMuted }]}>{entry.count} transaksi</Text>
-                  </View>
-                </View>
-              </Pressable>
+                )}
+              </View>
             );
           })}
         </>
       ) : (
-        <Text style={[styles.label, { color: colors.textSecondary }]}>{kind === 'expense' ? 'Belum ada pengeluaran' : 'Belum ada pemasukan'} pada periode ini.</Text>
+        <Text style={[styles.label, { color: colors.textSecondary }]}>{t('report_empty')}</Text>
       )}
     </Card>
   );
@@ -711,11 +884,16 @@ function CategoryBreakdown({
 function WalletBreakdown({
   transactions,
   wallets,
+  showAmounts,
+  hiddenMask,
 }: {
   transactions: ReportTransaction[];
   wallets?: { id: string; name: string; type: string; provider_code: string | null }[];
+  showAmounts: boolean;
+  hiddenMask: string;
 }) {
   const { colors, formatNumber } = useTheme();
+  const { t } = useLanguage();
   const byWallet = new Map<string, { amount: number; count: number }>();
   for (const tx of transactions) {
     const prev = byWallet.get(tx.account) ?? { amount: 0, count: 0 };
@@ -727,7 +905,7 @@ function WalletBreakdown({
 
   return (
     <Card style={styles.chart}>
-      <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary }]}>Aktivitas per dompet</Text>
+      <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary }]}>{t('report_walletActivity')}</Text>
       {rows.map(([accountName, entry], idx) => {
         const meta = wallets?.find((w) => w.name === accountName);
         const share = total > 0 ? entry.amount / total : 0;
@@ -750,8 +928,8 @@ function WalletBreakdown({
                 <View style={[styles.catBar, { width: `${Math.max(share * 100, 2)}%`, backgroundColor: color }]} />
               </View>
               <View style={styles.catMetaRow}>
-                <Text style={[styles.catValue, { color: colors.textSecondary }]}>Rp{formatNumber(entry.amount)}</Text>
-                <Text style={[styles.catCount, { color: colors.textMuted }]}>{entry.count} transaksi</Text>
+                <Text style={[styles.catValue, { color: colors.textSecondary }]}>Rp{showAmounts ? formatNumber(entry.amount) : hiddenMask}</Text>
+                <Text style={[styles.catCount, { color: colors.textMuted }]}>{t('report_txCount', { n: entry.count })}</Text>
               </View>
             </View>
           </View>
@@ -761,12 +939,21 @@ function WalletBreakdown({
   );
 }
 
-function CashFlowChart({ buckets }: { buckets: Awaited<ReturnType<typeof fetchReport>>['buckets'] }) {
+function CashFlowChart({
+  buckets,
+  showAmounts,
+  hiddenMask,
+}: {
+  buckets: Awaited<ReturnType<typeof fetchReport>>['buckets'];
+  showAmounts: boolean;
+  hiddenMask: string;
+}) {
   const { colors, formatCurrency, formatNumber } = useTheme();
+  const { t } = useLanguage();
   const [activeBucket, setActiveBucket] = useState<number | null>(null);
   const series = [
-    { key: 'income', label: 'Pemasukan', color: colors.green },
-    { key: 'expense', label: 'Pengeluaran', color: colors.red },
+    { key: 'income', label: t('common_income'), color: colors.green },
+    { key: 'expense', label: t('common_expense'), color: colors.red },
   ] as const;
   const max = Math.max(1, ...buckets.flatMap(bucket => [bucket.income, bucket.expense]));
   const height = 140;
@@ -775,7 +962,7 @@ function CashFlowChart({ buckets }: { buckets: Awaited<ReturnType<typeof fetchRe
   return (
     <Card style={styles.chart}>
       <View style={styles.ratioHeader}>
-        <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary }]}>Tren arus kas</Text>
+        <Text accessibilityRole="header" style={[styles.chartTitle, { color: colors.textPrimary }]}>{t('report_cashflowTrend')}</Text>
         <Text style={[styles.tapHint, { color: colors.textMuted }]}>Ketuk batang</Text>
       </View>
       <View style={styles.chartRow}>
@@ -789,15 +976,15 @@ function CashFlowChart({ buckets }: { buckets: Awaited<ReturnType<typeof fetchRe
       {selected && (
         <View style={[styles.bucketPill, { backgroundColor: colors.bgInput }]}>
           <Text style={[styles.bucketPillLabel, { color: colors.textPrimary }]}>{selected.label}</Text>
-          <Text style={[styles.bucketPillMeta, { color: colors.green }]}>+Rp{formatNumber(selected.income)}</Text>
-          <Text style={[styles.bucketPillMeta, { color: colors.red }]}>−Rp{formatNumber(selected.expense)}</Text>
+          <Text style={[styles.bucketPillMeta, { color: colors.green }]}>+Rp{showAmounts ? formatNumber(selected.income) : hiddenMask}</Text>
+          <Text style={[styles.bucketPillMeta, { color: colors.red }]}>−Rp{showAmounts ? formatNumber(selected.expense) : hiddenMask}</Text>
         </View>
       )}
       <View style={styles.chartCanvas}>
         {/* Y-axis scale labels & horizontal gridlines */}
         <View style={[styles.yAxis, { height }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-          <Text style={[styles.yTick, { color: colors.textMuted }]}>{compactFigure(max)}</Text>
-          <Text style={[styles.yTick, { color: colors.textMuted }]}>{compactFigure(Math.round(max / 2))}</Text>
+          <Text style={[styles.yTick, { color: colors.textMuted }]}>{showAmounts ? compactFigure(max) : '•••'}</Text>
+          <Text style={[styles.yTick, { color: colors.textMuted }]}>{showAmounts ? compactFigure(Math.round(max / 2)) : '••'}</Text>
           <Text style={[styles.yTick, { color: colors.textMuted }]}>0</Text>
         </View>
         <View style={styles.barsArea}>
@@ -842,8 +1029,8 @@ const styles = StyleSheet.create({
   heading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   pageTitle: { flexShrink: 1, fontSize: 21, fontFamily: fonts.display, letterSpacing: -0.5 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  chip: { minHeight: 36, paddingHorizontal: 11, paddingVertical: 6, borderRadius: 18, borderWidth: 1, justifyContent: 'center' },
-  iconButton: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  chip: { minHeight: 40, paddingHorizontal: 13, paddingVertical: 8, borderRadius: 20, borderWidth: 1, justifyContent: 'center' },
+  iconButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   buttonText: { fontSize: 12.5, fontFamily: fonts.semibold },
   periodNav: { flexDirection: 'row', alignItems: 'center', borderRadius: 16, gap: 4, paddingVertical: 3, paddingHorizontal: 4 },
   periodTitle: { flex: 1, fontSize: 14.5, fontFamily: fonts.semibold, textAlign: 'center' },
@@ -899,12 +1086,20 @@ const styles = StyleSheet.create({
   barLabel: { fontSize: 10.5, fontFamily: fonts.medium, textAlign: 'center' },
   breakHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   miniSegment: { flexDirection: 'row', borderRadius: 999, padding: 3 },
-  miniItem: { paddingHorizontal: 14, minHeight: 34, borderRadius: 999, justifyContent: 'center' },
+  miniItem: { paddingHorizontal: 14, minHeight: 40, borderRadius: 999, justifyContent: 'center' },
   miniText: { fontSize: 12.5, fontFamily: fonts.bold },
   donutRow: { alignItems: 'center', paddingVertical: 6, gap: 8 },
   tapHint: { fontSize: 11.5, fontFamily: fonts.medium },
-  catRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 4, paddingHorizontal: 6, borderRadius: 14 },
+  catRowWrap: { padding: 4 },
+  catRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 6, paddingHorizontal: 6, borderRadius: 14 },
   catRowActive: { paddingVertical: 6 },
+  drillRow: { alignItems: 'flex-end', paddingHorizontal: 6, paddingBottom: 4 },
+  exportRow: { flexDirection: 'row', gap: 8 },
+  wrapScrim: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(14,12,40,0.5)' },
+  wrapCenter: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 18 },
+  wrapModal: { width: '100%', maxWidth: 380, padding: 18, gap: 14, shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 20, shadowOffset: { width: 0, height: 10 }, elevation: 10 },
+  wrapHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  wrapToggleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   catBody: { flex: 1, gap: 5, minWidth: 0 },
   catLine: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
   catName: { flex: 1, fontSize: 14, fontFamily: fonts.semibold },

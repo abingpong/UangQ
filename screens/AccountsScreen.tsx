@@ -1,22 +1,25 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, usePreventRemove } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { randomUUID } from 'expo-crypto';
-import { Archive, ArchiveRestore, ArrowLeftRight, Banknote, Building2, ChevronRight, SlidersHorizontal, Smartphone, Wallet as WalletIcon } from 'lucide-react-native';
+import { Archive, ArchiveRestore, ArrowLeftRight, Banknote, Building2, ChevronRight, Pencil, SlidersHorizontal, Smartphone, Wallet as WalletIcon } from 'lucide-react-native';
 import { GradientCard, Nominal } from '../components/Money';
 import { Entrance } from '../components/RevealMotion';
 import { ActionButton, Card, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles, surfaceWebStyle } from '../components/FinanceUI';
 import ProviderPicker from '../components/ProviderPicker';
+import { ListSkeleton } from '../components/Skeleton';
 import { resolveProvider } from '../constants/theme';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { usePrivacy } from '../context/PrivacyContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { WalletRow } from '../components/WalletNote';
-import { createWallet, fetchWallets, getCachedWallets, saveTransaction, setWalletArchived } from '../lib/financeData';
+import { createWallet, fetchWallets, getCachedWallets, saveTransaction, setWalletArchived, updateWallet } from '../lib/financeData';
 import type { Wallet, WalletKind } from '../lib/financeData';
+import { notifySuccess, tapLight } from '../lib/haptics';
 import { RECONCILE_CATEGORY, reconcileAdjustment } from '../lib/reconcile';
 import { summarizeWallets } from '../lib/walletSummary';
 import { parseInitialBalance } from '../lib/transactionInput';
@@ -42,8 +45,9 @@ interface WalletRequest {
 
 export default function AccountsScreen({ navigation }: Props) {
   const { user } = useAuth();
-  const { colors, formatCurrency, formatNumber } = useTheme();
+  const { colors, formatNumber } = useTheme();
   const { t } = useLanguage();
+  const { showAmounts, hiddenMask } = usePrivacy();
   const { showToast } = useToast();
   const userId = user?.id;
   const [wallets, setWallets] = useState<Wallet[]>(() => getCachedWallets(userId) ?? []);
@@ -54,6 +58,7 @@ export default function AccountsScreen({ navigation }: Props) {
   const hasWalletsRef = useRef(wallets.length > 0);
   hasWalletsRef.current = wallets.length > 0;
   const [adding, setAdding] = useState(false);
+  const [editingWallet, setEditingWallet] = useState<Wallet | null>(null);
   const [name, setName] = useState('');
   const [type, setType] = useState<WalletKind>('bank');
   const [provider, setProvider] = useState('');
@@ -106,7 +111,8 @@ export default function AccountsScreen({ navigation }: Props) {
     setSaving(true);
     setError('');
     try {
-      await createWallet(userId, request);
+      await createWallet(userId, request!);
+      notifySuccess();
       setRetryWallet(null);
       setName('');
       setProvider('');
@@ -145,6 +151,48 @@ export default function AccountsScreen({ navigation }: Props) {
       operation.current = false;
       setSaving(false);
     }
+  }
+
+  async function saveWalletForm() {
+    if (!userId || operation.current) return;
+    if (!name.trim()) return setError('Masukkan nama dompet.');
+    if (editingWallet) {
+      operation.current = true;
+      setSaving(true);
+      setError('');
+      try {
+        await updateWallet(userId, editingWallet.id, {
+          name: name.trim(),
+          type,
+          providerCode: type === 'bank' || type === 'ewallet' ? (provider || null) : null,
+        });
+        notifySuccess();
+        showToast(t('wallet_saved'));
+        setEditingWallet(null);
+        setName('');
+        setProvider('');
+        setAdding(false);
+        refresh();
+      } catch {
+        setError('Dompet gagal disimpan. Periksa koneksi lalu coba lagi.');
+      } finally {
+        operation.current = false;
+        setSaving(false);
+      }
+      return;
+    }
+    await addWallet();
+  }
+
+  function startEditWallet(wallet: Wallet) {
+    tapLight();
+    setError('');
+    setReconcileTarget(null);
+    setEditingWallet(wallet);
+    setName(wallet.name);
+    setType((['bank', 'ewallet', 'cash', 'investment'].includes(wallet.type) ? wallet.type : 'bank') as WalletKind);
+    setProvider(wallet.provider_code ?? '');
+    setAdding(true);
   }
 
   function startReconcile(wallet: Wallet) {
@@ -232,11 +280,21 @@ export default function AccountsScreen({ navigation }: Props) {
         kind={kindLabel}
         type={wallet.type}
         providerCode={wallet.provider_code}
-        amount={formatCurrency(Number(wallet.current_balance))}
+        amount={showAmounts ? `${Number(wallet.current_balance) < 0 ? '−' : ''}Rp${formatNumber(Math.abs(Number(wallet.current_balance)))}` : `Rp${hiddenMask}`}
         subAmount={subAmount}
         color={walletColor(index)}
         trailing={(
           <View style={styles.trailingActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${t('wallet_edit')} ${wallet.name}`}
+              disabled={locked}
+              onPress={() => startEditWallet(wallet)}
+              hitSlop={6}
+              style={({ pressed }) => [styles.rowAction, { backgroundColor: pressed ? colors.accentSoft : colors.bgInput }]}
+            >
+              <Pencil size={15} color={colors.accent} />
+            </Pressable>
             {!wallet.archived_at && (
               <Pressable
                 accessibilityRole="button"
@@ -269,15 +327,47 @@ export default function AccountsScreen({ navigation }: Props) {
 
   return (
     <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
-      <ScreenHeader title={t('wallets_title')} onBack={() => navigation.goBack()} action={<ActionButton size="sm" label={adding ? t('common_close') : t('common_add')} onPress={() => { setError(''); setAdding(!adding); }} disabled={locked} />} />
-      <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
+      <ScreenHeader
+        title={t('wallets_title')}
+        onBack={() => navigation.goBack()}
+        action={(
+          <ActionButton
+            size="sm"
+            label={adding ? t('common_close') : t('common_add')}
+            onPress={() => {
+              setError('');
+              if (adding) {
+                setAdding(false);
+                setEditingWallet(null);
+                setName('');
+                setProvider('');
+              } else {
+                setEditingWallet(null);
+                setName('');
+                setProvider('');
+                setBalance('0');
+                setAdding(true);
+              }
+            }}
+            disabled={locked}
+          />
+        )}
+      />
+      <KeyboardAvoidingView style={financeStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}>
+      <ScrollView
+        contentContainerStyle={financeStyles.content}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        showsHorizontalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={loading && wallets.length > 0} onRefresh={refresh} tintColor={colors.accent} colors={[colors.accent]} />}
+      >
         {!!loadError && <InlineNotice message={loadError} onRetry={refresh} />}
         {adding && (
           <View style={[styles.form, { backgroundColor: colors.bgCard, borderColor: colors.surfaceBorderWidth > 0 ? colors.surfaceBorder : colors.border, borderWidth: Math.max(1, colors.surfaceBorderWidth), borderStyle: colors.surfaceBorderStyle, borderRadius: colors.cardRadius }, surfaceWebStyle(colors)]}>
-            <Text accessibilityRole="header" style={[styles.name, { color: colors.textPrimary }]}>Dompet baru</Text>
+            <Text accessibilityRole="header" style={[styles.name, { color: colors.textPrimary }]}>{editingWallet ? t('wallet_editTitle') : 'Dompet baru'}</Text>
             <View style={financeStyles.choices}>
               {walletOptions.map((option) => <Choice key={option.type} label={option.label} selected={type === option.type} disabled={locked} onPress={() => {
-                if (type !== option.type) { setType(option.type); setProvider(''); setName(option.type === 'cash' ? 'Tunai' : ''); }
+                if (type !== option.type) { setType(option.type); setProvider(''); if (!editingWallet) setName(option.type === 'cash' ? 'Tunai' : ''); }
               }} />)}
             </View>
             {(type === 'bank' || type === 'ewallet') && (
@@ -287,7 +377,7 @@ export default function AccountsScreen({ navigation }: Props) {
                 disabled={locked}
                 onSelect={(option) => {
                   setProvider(option ? option.code : '');
-                  if (option) setName(option.name);
+                  if (option && !editingWallet) setName(option.name);
                 }}
               />
             )}
@@ -295,12 +385,14 @@ export default function AccountsScreen({ navigation }: Props) {
               <Text style={label}>Nama dompet</Text>
               <TextInput accessibilityLabel="Nama dompet" value={name} onChangeText={setName} maxLength={80} style={input} editable={!locked} />
             </View>
-            <View style={financeStyles.field}>
-              <Text style={label}>Saldo awal (Rp)</Text>
-              <TextInput accessibilityLabel="Saldo awal dalam Rupiah" value={balance} onChangeText={setBalance} maxLength={26} keyboardType="numeric" style={input} editable={!locked} />
-            </View>
+            {!editingWallet && (
+              <View style={financeStyles.field}>
+                <Text style={label}>Saldo awal (Rp)</Text>
+                <TextInput accessibilityLabel="Saldo awal dalam Rupiah" value={balance} onChangeText={setBalance} maxLength={26} keyboardType="numeric" style={input} editable={!locked} />
+              </View>
+            )}
             {!!error && <InlineNotice message={error} />}
-            <ActionButton label={saving ? 'Menyimpan…' : retryWallet ? 'Coba simpan ulang' : 'Simpan dompet'} onPress={addWallet} disabled={saving} />
+            <ActionButton label={saving ? t('common_saving') : retryWallet ? 'Coba simpan ulang' : t('common_save')} onPress={() => void saveWalletForm()} disabled={saving} />
           </View>
         )}
         {!adding && !!error && <InlineNotice message={error} />}
@@ -330,7 +422,7 @@ export default function AccountsScreen({ navigation }: Props) {
             </View>
           </View>
         )}
-        {loading && <ActivityIndicator accessibilityLabel="Memuat dompet" color={colors.accent} />}
+        {loading && !wallets.length && <ListSkeleton rows={4} />}
         {!loading && !loadError && !active.length && !adding && (
           <View style={styles.empty}>
             <Text style={{ color: colors.textSecondary }}>Belum ada dompet aktif. Buat satu untuk mulai mencatat.</Text>
@@ -342,12 +434,12 @@ export default function AccountsScreen({ navigation }: Props) {
             <GradientCard waveKey={`${userId ?? 'anon'}-${reload}`}>
               <Text style={[styles.totalLabel, { color: colors.noteSoft }]}>Saldo {active.length} dompet aktif</Text>
               <Nominal
-                value={formatNumber(Math.abs(total))}
+                value={showAmounts ? formatNumber(Math.abs(total)) : hiddenMask}
                 sign={total < 0 ? '−' : undefined}
                 color={colors.noteInk}
                 max={32}
                 highlight
-                scramble
+                scramble={showAmounts}
                 scrambleKey={`${userId ?? 'anon'}-${reload}-${total}`}
                 scrambleDelay={120}
                 scrambleDuration={780}
@@ -397,6 +489,7 @@ export default function AccountsScreen({ navigation }: Props) {
           </Entrance>
         )}
       </ScrollView>
+      </KeyboardAvoidingView>
       {archiveTarget && (
         <ConfirmDialog
           title={archiveTarget.archived_at ? 'Aktifkan dompet?' : 'Arsipkan dompet?'}
@@ -416,7 +509,7 @@ const styles = StyleSheet.create({
   list: { overflow: 'hidden' },
   transferCard: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 18, padding: 12 },
   transferIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  rowAction: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  rowAction: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   trailingActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   reconcileActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
   totalLabel: { fontFamily: fonts.semibold, fontSize: 13 },

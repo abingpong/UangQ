@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  budgetStatus, colorForCategory, cleanCategoryName, debtDue, goalProgress, isValidPin, parseDeadline, parseOptionalFee,
+  budgetStatus, colorForCategory, cleanCategoryName, debtDue, debtRemaining, goalProgress, isValidPin, nextDebtPaymentState, parseDeadline, parseOptionalFee,
   pinLockoutMs, settlementType, shouldRelock, spendingByCategory, summarizeBudgets, summarizeDebts, transferPreview,
   validateCategoryName, validateTransfer,
 } from '../lib/moneyTools.ts';
@@ -121,4 +121,19 @@ test('guards the PIN lock with format, lockout and relock rules', () => {
   assert.equal(shouldRelock(null, 1_000_000), false);
   assert.equal(shouldRelock(1_000_000, 1_020_000), false);
   assert.equal(shouldRelock(1_000_000, 1_031_000), true);
+});
+
+test('computes partial debt remaining and payment transitions', () => {
+  assert.equal(debtRemaining(200_000, 50_000), 150_000);
+  assert.deepEqual(nextDebtPaymentState(200_000, 50_000, 50_000), {
+    newPaidAmount: 100_000,
+    settled: false,
+    remaining: 100_000,
+  });
+  assert.deepEqual(nextDebtPaymentState(200_000, 100_000, 100_000), {
+    newPaidAmount: 200_000,
+    settled: true,
+    remaining: 0,
+  });
+  assert.equal(nextDebtPaymentState(200_000, 100_000, 150_000), null);
 });

@@ -154,6 +154,19 @@ export async function setWalletArchived(uid: string, id: string, archived: boole
   invalidateFinanceCache(uid);
 }
 
+export async function updateWallet(
+  uid: string,
+  id: string,
+  patch: { name: string; type: WalletKind; providerCode: string | null },
+) {
+  await updateDoc(doc(accountsOf(uid), id), {
+    name: patch.name,
+    type: patch.type,
+    providerCode: patch.providerCode,
+  });
+  invalidateFinanceCache(uid);
+}
+
 export async function fetchTransaction(uid: string, id: string): Promise<Transaction | null> {
   const snapshot = await getDoc(doc(transactionsOf(uid), id));
   return snapshot.exists() ? toTransaction(snapshot.id, snapshot.data()) : null;

@@ -1,7 +1,9 @@
-import { Download, ExternalLink } from 'lucide-react';
+import { useState } from 'react';
+import { Download, ExternalLink, QrCode } from 'lucide-react';
 import { APK_DOWNLOAD_URL, APK_FILE_NAME, APK_VERSION_LABEL, APP_WEB_URL } from '../config/appLinks';
 import { SparkBurst } from './DoodleAccents';
 import { PremiumHeroPhone } from './phone/PremiumHeroPhone';
+import { QrDownloadModal } from './QrDownloadModal';
 
 const RIBBON_HIGHLIGHTS = [
   { title: 'Suara & Struk', desc: 'Catat transaksi dalam hitungan detik' },
@@ -11,6 +13,8 @@ const RIBBON_HIGHLIGHTS = [
 ];
 
 export function Hero() {
+  const [qrOpen, setQrOpen] = useState(false);
+
   return (
     <section className="overflow-hidden bg-gradient-to-b from-white via-[#faf9ff] to-[var(--bg-ground)]">
       <div className="mx-auto grid max-w-6xl items-center gap-10 px-4 pt-12 pb-14 sm:px-6 sm:pt-16 sm:pb-16 lg:grid-cols-12 lg:gap-8">
@@ -47,6 +51,15 @@ export function Hero() {
               Buka di iPhone / Web
               <ExternalLink className="h-4 w-4" strokeWidth={1.75} />
             </a>
+
+            <button
+              type="button"
+              onClick={() => setQrOpen(true)}
+              className="hidden min-h-[48px] items-center justify-center gap-2 rounded-full border border-[#d6d1fb] bg-[var(--brand-soft)] px-5 py-3 text-sm font-bold text-[var(--brand-primary)] transition-colors hover:bg-[#e1dbfc] md:inline-flex"
+            >
+              <QrCode className="h-4 w-4" strokeWidth={1.85} />
+              Scan QR di HP
+            </button>
           </div>
         </div>
 
@@ -68,6 +81,7 @@ export function Hero() {
           ))}
         </div>
       </div>
+      <QrDownloadModal open={qrOpen} onClose={() => setQrOpen(false)} />
     </section>
   );
 }

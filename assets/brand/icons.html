@@ -14,7 +14,7 @@
 <svg id="splash" class="art" width="1024" height="1024" viewBox="0 0 100 100"></svg>
 <svg id="favicon" class="art" width="196" height="196" viewBox="0 0 100 100"></svg>
 <script>
-const RED = '#B4233F', WHITE = '#FFFFFF', SOFT = '#F7D6DD';
+const INDIGO = '#5B47E0', WHITE = '#FFFFFF', SOFT = '#ECE9FD';
 const NS = 'http://www.w3.org/2000/svg';
 function el(parent, name, attrs) { const n = document.createElementNS(NS, name); for (const k in attrs) n.setAttribute(k, attrs[k]); parent.appendChild(n); return n; }
 function rosette(parent, cx, cy, scale, color, opacity) {
@@ -25,9 +25,9 @@ function rosette(parent, cx, cy, scale, color, opacity) {
     el(g, 'path', { d: d + 'Z', stroke: color, 'stroke-width': 0.45 / scale * 0.6, fill: 'none' });
   }
 }
-// The mark on its 100 grid, centred on (cx,cy) at the given scale. Visual centre of the mark is ~(51,51).
+// The mark on its 100 grid, centred on (cx,cy) at the given scale. Exact bbox centre is (48.5,48.5).
 function mark(parent, cx, cy, scale, color, ground, coinInk, legend) {
-  const g = el(parent, 'g', { transform: `translate(${cx - 51 * scale} ${cy - 51 * scale}) scale(${scale})` });
+  const g = el(parent, 'g', { transform: `translate(${cx - 48.5 * scale} ${cy - 48.5 * scale}) scale(${scale})` });
   el(g, 'circle', { cx: 44, cy: 44, r: 31, stroke: color, 'stroke-width': 14, fill: 'none' });
   el(g, 'circle', { cx: 44, cy: 44, r: 20.5, stroke: color, 'stroke-width': 1.6, fill: 'none', 'stroke-dasharray': '0.1 3.2', 'stroke-linecap': 'round' });
   if (ground) el(g, 'circle', { cx: 74, cy: 74, r: 22, fill: ground });
@@ -45,21 +45,21 @@ function mark(parent, cx, cy, scale, color, ground, coinInk, legend) {
 }
 document.fonts.ready.then(() => {
   const icon = document.getElementById('icon');
-  el(icon, 'rect', { width: 100, height: 100, fill: RED });
+  el(icon, 'rect', { width: 100, height: 100, fill: INDIGO });
   rosette(icon, 84, 16, 0.75, SOFT, 0.35);
-  mark(icon, 50, 50, 0.66, WHITE, RED, RED, true);
+  mark(icon, 50, 50, 0.62, WHITE, INDIGO, INDIGO, true);
 
   const bg = document.getElementById('adaptive-bg');
-  el(bg, 'rect', { width: 100, height: 100, fill: RED });
+  el(bg, 'rect', { width: 100, height: 100, fill: INDIGO });
   rosette(bg, 50, 50, 1.05, SOFT, 0.28);
 
-  mark(document.getElementById('adaptive-fg'), 50, 50, 0.46, WHITE, null, RED, true);
-  mark(document.getElementById('mono'), 50, 50, 0.46, WHITE, null, '#000000', false);
-  mark(document.getElementById('splash'), 50, 50, 0.7, RED, null, WHITE, true);
+  mark(document.getElementById('adaptive-fg'), 50, 50, 0.54, WHITE, null, INDIGO, true);
+  mark(document.getElementById('mono'), 50, 50, 0.54, WHITE, null, '#000000', false);
+  mark(document.getElementById('splash'), 50, 50, 0.7, INDIGO, null, WHITE, true);
 
   const fav = document.getElementById('favicon');
-  el(fav, 'rect', { width: 100, height: 100, rx: 22, fill: RED });
-  mark(fav, 50, 50, 0.78, WHITE, RED, RED, false);
+  el(fav, 'rect', { width: 100, height: 100, rx: 22, fill: INDIGO });
+  mark(fav, 50, 50, 0.72, WHITE, INDIGO, INDIGO, false);
   document.body.dataset.ready = '1';
 });
 </script>

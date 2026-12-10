@@ -38,9 +38,9 @@ export interface DuplicateDraft {
 export type HomeStackParamList = {
   HomeMain: { tour?: number } | undefined;
   Accounts: undefined;
-  TransactionsList: undefined;
+  TransactionsList: { accountId?: string; category?: string; kind?: TransactionKind; search?: string; at?: number } | undefined;
   /** `at` makes each capture tap a fresh request even when the form is already open. */
-  TransactionForm: { transactionId?: string; capture?: CaptureChoice; receipt?: ReceiptImage; duplicateFrom?: DuplicateDraft; at?: number } | undefined;
+  TransactionForm: { transactionId?: string; capture?: CaptureChoice; receipt?: ReceiptImage; duplicateFrom?: DuplicateDraft; accountId?: string; at?: number } | undefined;
   Settings: undefined;
   Transfer: undefined;
   Budgets: undefined;

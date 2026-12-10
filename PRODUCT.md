@@ -4,7 +4,7 @@
 
 ## Platform
 
-web
+adaptive
 
 One Expo/React Native codebase ships to web, Android, and iOS with a single visual language. Web is the platform verified first; native builds share the same screens.
 

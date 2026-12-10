@@ -1,10 +1,10 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { randomUUID } from 'expo-crypto';
-import { CalendarCheck, Plus, Repeat, Trash2 } from 'lucide-react-native';
+import { CalendarCheck, Pencil, Plus, Repeat, Trash2 } from 'lucide-react-native';
 import { CategoryIcon } from '../components/CategoryIcon';
 import DatePickerField from '../components/DatePickerField';
 import { ActionButton, Card, Choice, ConfirmDialog, InlineNotice, ScreenHeader, financeStyles } from '../components/FinanceUI';
@@ -20,15 +20,15 @@ import { useToast } from '../context/ToastContext';
 import { parseDateKey } from '../lib/calendarGrid';
 import { StaleDataError, fetchWallets, getCachedWallets } from '../lib/financeData';
 import type { TransactionKind, Wallet } from '../lib/financeData';
+import { notifySuccess, tapLight } from '../lib/haptics';
 import { dueInfo } from '../lib/recurring';
 import type { DueTone, Frequency } from '../lib/recurring';
-import { createRecurring, deleteRecurring, fetchRecurring, logRecurringNow } from '../lib/toolsData';
+import { createRecurring, deleteRecurring, fetchRecurring, logRecurringNow, updateRecurring } from '../lib/toolsData';
 import type { RecurringItem } from '../lib/toolsData';
 import { localDateKey, parseRupiah } from '../lib/transactionInput';
 import type { HomeStackParamList } from '../navigation/MainTabNavigator';
 
 type Props = NativeStackScreenProps<HomeStackParamList, 'Recurring'>;
-const AMBER = '#D97706';
 
 export default function RecurringScreen({ navigation }: Props) {
   const { user } = useAuth();
@@ -43,6 +43,7 @@ export default function RecurringScreen({ navigation }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [formOpen, setFormOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<RecurringItem | null>(null);
 
   const [type, setType] = useState<TransactionKind>('expense');
   const [title, setTitle] = useState('');
@@ -95,6 +96,7 @@ export default function RecurringScreen({ navigation }: Props) {
 
   function openForm() {
     setError('');
+    setEditingItem(null);
     setType('expense');
     setTitle('');
     setAmount('');
@@ -102,6 +104,20 @@ export default function RecurringScreen({ navigation }: Props) {
     setCategory(expenseCategories[0] ?? '');
     setAccountId(activeWallets[0]?.id ?? '');
     setNextDue(localDateKey(new Date()));
+    setFormOpen(true);
+  }
+
+  function startEdit(item: RecurringItem) {
+    tapLight();
+    setError('');
+    setEditingItem(item);
+    setType(item.type);
+    setTitle(item.title);
+    setAmount(formatNumber(item.amount));
+    setFrequency(item.frequency);
+    setCategory(item.category);
+    setAccountId(item.accountId);
+    setNextDue(localDateKey(new Date(item.nextDue)));
     setFormOpen(true);
   }
 
@@ -118,27 +134,35 @@ export default function RecurringScreen({ navigation }: Props) {
     if (!accountId || !activeWallets.some((w) => w.id === accountId)) return setError(t('recurring_errorWallet'));
     if (!parsedDate) return setError(t('recurring_errorDate'));
 
-    let id: string;
-    try {
-      id = randomUUID();
-    } catch {
-      return setError(t('recurring_errorSave'));
+    let id = editingItem?.id ?? '';
+    if (!id) {
+      try {
+        id = randomUUID();
+      } catch {
+        return setError(t('recurring_errorSave'));
+      }
     }
 
     busy.current = true;
     setSaving(true);
     setError('');
     try {
-      await createRecurring(userId, {
-        id,
-        title: cleanTitle.slice(0, 80),
+      const payload = {
+        title: cleanTitle.slice(0, 60),
         type,
         amount: parsedAmount,
         category: chosenCategory,
         accountId,
         frequency,
         nextDue: new Date(parsedDate.year, parsedDate.month, parsedDate.day, 9, 0, 0),
-      });
+      };
+      if (editingItem) {
+        await updateRecurring(userId, editingItem.id, payload);
+      } else {
+        await createRecurring(userId, { id, ...payload });
+      }
+      notifySuccess();
+      setEditingItem(null);
       setFormOpen(false);
       showToast(t('recurring_save'));
       await load();
@@ -188,7 +212,7 @@ export default function RecurringScreen({ navigation }: Props) {
     }
   }
 
-  const toneColor = (tone: DueTone) => (tone === 'overdue' ? colors.red : tone === 'today' || tone === 'soon' ? AMBER : colors.green);
+  const toneColor = (tone: DueTone) => (tone === 'overdue' ? colors.red : tone === 'today' || tone === 'soon' ? colors.warning : colors.green);
 
   function dueLabel(item: RecurringItem): { text: string; tone: DueTone } {
     const dueMs = new Date(item.nextDue).getTime();
@@ -215,13 +239,20 @@ export default function RecurringScreen({ navigation }: Props) {
           />
         }
       />
-      <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
+      <KeyboardAvoidingView style={financeStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}>
+      <ScrollView
+        contentContainerStyle={financeStyles.content}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        showsHorizontalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={loading && items.length > 0} onRefresh={() => void load(undefined, true)} tintColor={colors.accent} colors={[colors.accent]} />}
+      >
         {!!error && <InlineNotice message={error} onRetry={() => void load()} />}
         {loading && <ActivityIndicator color={colors.accent} />}
 
         {formOpen && (
           <Card style={styles.form}>
-            <Text accessibilityRole="header" style={[styles.formTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{t('recurring_new')}</Text>
+            <Text accessibilityRole="header" style={[styles.formTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>{editingItem ? t('recurring_editTitle') : t('recurring_new')}</Text>
             <View style={financeStyles.choices}>
               <Choice
                 label={t('common_expense')}
@@ -319,6 +350,16 @@ export default function RecurringScreen({ navigation }: Props) {
                   </Text>
                   <Pressable
                     accessibilityRole="button"
+                    accessibilityLabel={`${t('recurring_edit')} ${item.title}`}
+                    onPress={() => startEdit(item)}
+                    disabled={saving || !!loggingId}
+                    hitSlop={8}
+                    style={styles.iconBtn}
+                  >
+                    <Pencil size={15} color={colors.textMuted} />
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
                     accessibilityLabel={`${t('common_delete')} ${item.title}`}
                     onPress={() => setDeleteTarget(item)}
                     disabled={saving || !!loggingId}
@@ -346,6 +387,7 @@ export default function RecurringScreen({ navigation }: Props) {
           );
         })}
       </ScrollView>
+      </KeyboardAvoidingView>
 
       {deleteTarget && (
         <ConfirmDialog
@@ -374,7 +416,7 @@ const styles = StyleSheet.create({
   itemTitle: { fontFamily: fonts.bold, fontSize: 14.5 },
   itemMeta: { fontFamily: fonts.regular, fontSize: 12.5 },
   amount: { fontFamily: fonts.bold, fontSize: 14, fontVariant: ['tabular-nums'] },
-  iconBtn: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
+  iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   footRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   badge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
   badgeText: { fontSize: 12 },

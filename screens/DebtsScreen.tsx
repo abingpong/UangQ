@@ -1,39 +1,41 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { randomUUID } from 'expo-crypto';
-import { CircleCheck, HandCoins, Plus, Trash2 } from 'lucide-react-native';
+import { CircleCheck, HandCoins, Pencil, Plus, Trash2 } from 'lucide-react-native';
 import { ActionButton, Card, Choice, ConfirmDialog, InlineNotice, ScreenHeader, SectionTitle, financeStyles, surfaceWebStyle } from '../components/FinanceUI';
 import DatePickerField from '../components/DatePickerField';
-import { MoneyField, TextField } from '../components/FormBits';
+import { MoneyField, ProgressBar, TextField } from '../components/FormBits';
 import { GradientCard, Nominal } from '../components/Money';
 import { Entrance, ScrambleText } from '../components/RevealMotion';
 import { WalletChoices } from '../components/WalletChoices';
 import { fonts } from '../constants/type';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { usePrivacy } from '../context/PrivacyContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { StaleDataError, fetchWallets, getCachedWallets } from '../lib/financeData';
 import type { Wallet } from '../lib/financeData';
-import { debtDue, parseDeadline, settlementType, summarizeDebts } from '../lib/moneyTools';
+import { notifySuccess, tapLight } from '../lib/haptics';
+import { debtDue, debtRemaining, parseDeadline, settlementType, summarizeDebts } from '../lib/moneyTools';
 import type { DebtKind, DueTone } from '../lib/moneyTools';
-import { createDebt, deleteDebt, fetchDebts, settleDebt } from '../lib/toolsData';
+import { createDebt, deleteDebt, fetchDebts, payDebtPartial, updateDebt } from '../lib/toolsData';
 import type { Debt } from '../lib/toolsData';
 import { parseRupiah, localDateKey } from '../lib/transactionInput';
 import type { HomeStackParamList } from '../navigation/MainTabNavigator';
 
 type Props = NativeStackScreenProps<HomeStackParamList, 'Debts'>;
-const dateFormat = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
-const AMBER = '#D97706';
 
 export default function DebtsScreen({ navigation }: Props) {
   const { user } = useAuth();
   const { colors, formatNumber } = useTheme();
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
+  const { showAmounts, hiddenMask } = usePrivacy();
   const { showToast } = useToast();
+  const dateFormat = useMemo(() => new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' }), [locale]);
   const userId = user?.id;
   const [debts, setDebts] = useState<Debt[]>([]);
   const [wallets, setWallets] = useState<Wallet[]>(() => getCachedWallets(userId) ?? []);
@@ -41,6 +43,7 @@ export default function DebtsScreen({ navigation }: Props) {
   const [error, setError] = useState('');
   const [tab, setTab] = useState<DebtKind>('lend');
   const [formOpen, setFormOpen] = useState(false);
+  const [editingDebt, setEditingDebt] = useState<Debt | null>(null);
   const [kind, setKind] = useState<DebtKind>('lend');
   const [person, setPerson] = useState('');
   const [amount, setAmount] = useState('');
@@ -49,6 +52,8 @@ export default function DebtsScreen({ navigation }: Props) {
   const [saving, setSaving] = useState(false);
   const [settleId, setSettleId] = useState<string | null>(null);
   const [settleWallet, setSettleWallet] = useState('');
+  const [settleMode, setSettleMode] = useState<'full' | 'partial'>('full');
+  const [partialAmount, setPartialAmount] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<Debt | null>(null);
   const [showSettled, setShowSettled] = useState(false);
   const busy = useRef(false);
@@ -76,33 +81,54 @@ export default function DebtsScreen({ navigation }: Props) {
   }, [load]));
 
   const activeWallets = wallets.filter((wallet) => !wallet.archived_at);
-  const totals = useMemo(() => summarizeDebts(debts.map((item) => ({ kind: item.kind, amount: item.amount, settled: !!item.settledAt }))), [debts]);
+  const totals = useMemo(() => summarizeDebts(debts.map((item) => ({ kind: item.kind, amount: item.amount, paidAmount: item.paidAmount, settled: !!item.settledAt }))), [debts]);
   const open = useMemo(() => debts
     .filter((item) => item.kind === tab && !item.settledAt)
     .sort((a, b) => (a.dueDate ? new Date(a.dueDate).getTime() : Infinity) - (b.dueDate ? new Date(b.dueDate).getTime() : Infinity)), [debts, tab]);
   const settled = useMemo(() => debts.filter((item) => item.kind === tab && item.settledAt), [debts, tab]);
-  const rp = (value: number) => `Rp${formatNumber(Math.abs(value))}`;
-  const toneColor = (tone: DueTone) => (tone === 'overdue' ? colors.red : tone === 'soon' ? AMBER : tone === 'ok' ? colors.green : colors.textMuted);
+  const rp = (value: number) => `Rp${showAmounts ? formatNumber(Math.abs(value)) : hiddenMask}`;
+  const toneColor = (tone: DueTone) => (tone === 'overdue' ? colors.red : tone === 'soon' ? colors.warning : tone === 'ok' ? colors.green : colors.textMuted);
 
-  async function create() {
+  function startEditDebt(debt: Debt) {
+    tapLight();
+    setError('');
+    setEditingDebt(debt);
+    setKind(debt.kind);
+    setPerson(debt.person);
+    setAmount(formatNumber(debt.amount));
+    setDue(debt.dueDate ? localDateKey(new Date(debt.dueDate)) : '');
+    setNote(debt.note ?? '');
+    setFormOpen(true);
+  }
+
+  async function saveDebtForm() {
     if (!userId || busy.current) return;
     const who = person.replace(/\s+/g, ' ').trim();
     const value = parseRupiah(amount);
     const dueDate = parseDeadline(due);
     if (!who) return setError(kind === 'lend' ? 'Isi nama orang yang berutang kepada Anda.' : 'Isi nama orang yang Anda utangi.');
     if (value === null) return setError('Masukkan nominal dalam Rupiah bulat yang lebih besar dari nol.');
+    if (editingDebt && value < editingDebt.paidAmount) return setError(`Nominal tidak boleh kurang dari yang sudah terbayar (${rp(editingDebt.paidAmount)}).`);
     if (!dueDate.ok) return setError('Jatuh tempo harus berformat YYYY-MM-DD dan tidak boleh sudah lewat, atau kosongkan.');
-    let id: string;
-    try {
-      id = randomUUID();
-    } catch {
-      return setError('Penyimpanan memerlukan koneksi HTTPS atau aplikasi UangQ.');
+    let id = editingDebt?.id ?? '';
+    if (!id) {
+      try {
+        id = randomUUID();
+      } catch {
+        return setError('Penyimpanan memerlukan koneksi HTTPS atau aplikasi UangQ.');
+      }
     }
     busy.current = true;
     setSaving(true);
     setError('');
     try {
-      await createDebt(userId, { id, kind, person: who.slice(0, 60), amount: value, note: note.trim().slice(0, 200) || null, dueDate: dueDate.date });
+      if (editingDebt) {
+        await updateDebt(userId, editingDebt.id, { person: who.slice(0, 60), amount: value, note: note.trim().slice(0, 200) || null, dueDate: dueDate.date });
+      } else {
+        await createDebt(userId, { id, kind, person: who.slice(0, 60), amount: value, note: note.trim().slice(0, 200) || null, dueDate: dueDate.date });
+      }
+      notifySuccess();
+      setEditingDebt(null);
       setPerson('');
       setAmount('');
       setDue('');
@@ -120,21 +146,30 @@ export default function DebtsScreen({ navigation }: Props) {
   }
 
   function startSettle(debt: Debt) {
+    tapLight();
     setError('');
     setSettleId(debt.id);
     setSettleWallet(activeWallets[0]?.id ?? '');
+    setSettleMode('full');
+    setPartialAmount('');
   }
 
   async function confirmSettle(debt: Debt) {
     if (!userId || busy.current) return;
     if (!settleWallet) return setError('Pilih dompet yang dipakai untuk pelunasan.');
+    const remaining = debtRemaining(debt.amount, debt.paidAmount);
+    const payAmount = settleMode === 'full' ? remaining : parseRupiah(partialAmount);
+    if (payAmount === null || payAmount <= 0) return setError('Masukkan nominal cicilan yang valid.');
+    if (payAmount > remaining) return setError(`Maksimal sisa pembayaran ${rp(remaining)}.`);
     busy.current = true;
     setSaving(true);
     setError('');
     try {
-      await settleDebt(userId, debt, settleWallet);
+      await payDebtPartial(userId, debt, payAmount, settleWallet);
+      notifySuccess();
       setSettleId(null);
-      showToast(`Pelunasan ${debt.person} tercatat.`);
+      setPartialAmount('');
+      showToast(`Pembayaran ${debt.person} tercatat.`);
       await load(undefined, true);
     } catch (reason) {
       if (reason instanceof StaleDataError) {
@@ -173,6 +208,8 @@ export default function DebtsScreen({ navigation }: Props) {
     const dueInfo = debtDue(debt.dueDate ? new Date(debt.dueDate).getTime() : null, nowMs);
     const settling = settleId === debt.id;
     const done = !!debt.settledAt;
+    const remaining = debtRemaining(debt.amount, debt.paidAmount);
+    const paidRatio = debt.amount > 0 ? Math.min(1, debt.paidAmount / debt.amount) : 0;
     return (
       <Entrance key={debt.id} delay={Math.min(index, 6) * 45} distance={10} duration={320} playKey={`${userId}-${tab}`}>
         <Card style={[styles.debt, done && { opacity: 0.7 }]}>
@@ -187,12 +224,32 @@ export default function DebtsScreen({ navigation }: Props) {
                 {!done && debt.dueDate ? ` · ${dateFormat.format(new Date(debt.dueDate))}` : ''}
               </Text>
             </View>
-            <Text style={[styles.debtAmount, { color: tint }]}>{rp(debt.amount)}</Text>
+            <Text style={[styles.debtAmount, { color: tint }]}>{rp(done ? debt.amount : remaining)}</Text>
+            {!done && (
+              <Pressable accessibilityRole="button" accessibilityLabel={`${t('debt_edit')} ${debt.person}`} onPress={() => startEditDebt(debt)} hitSlop={8} style={styles.iconBtn}>
+                <Pencil size={15} color={colors.textMuted} />
+              </Pressable>
+            )}
             <Pressable accessibilityRole="button" accessibilityLabel={`Hapus catatan ${debt.person}`} onPress={() => setDeleteTarget(debt)} hitSlop={8} style={styles.iconBtn}><Trash2 size={16} color={colors.textMuted} /></Pressable>
           </View>
+          {!done && debt.paidAmount > 0 && (
+            <View style={{ gap: 4 }}>
+              <ProgressBar ratio={paidRatio} color={tint} height={7} />
+              <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>
+                {t('debt_paidProgress', { paid: rp(debt.paidAmount), total: rp(debt.amount), remaining: rp(remaining) })}
+              </Text>
+            </View>
+          )}
           {!!debt.note && <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>{debt.note}</Text>}
           {!done && (settling ? (
             <View style={styles.settle}>
+              <View style={financeStyles.choices}>
+                <Choice label={t('debt_fullPay')} selected={settleMode === 'full'} onPress={() => setSettleMode('full')} disabled={saving} />
+                <Choice label={t('debt_partialPay')} selected={settleMode === 'partial'} onPress={() => setSettleMode('partial')} disabled={saving} />
+              </View>
+              {settleMode === 'partial' && (
+                <MoneyField label={t('debt_payAmount')} value={partialAmount} onChangeText={(v) => { setPartialAmount(v); setError(''); }} editable={!saving} />
+              )}
               <Text style={[financeStyles.label, { color: colors.textPrimary }]}>{isLend ? 'Uang masuk ke dompet' : 'Dibayar dari dompet'}</Text>
               {activeWallets.length ? (
                 <WalletChoices wallets={activeWallets} allWallets={wallets} selectedId={settleWallet} disabled={saving} onSelect={setSettleWallet} />
@@ -200,15 +257,15 @@ export default function DebtsScreen({ navigation }: Props) {
                 <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>Belum ada dompet aktif. Buat dompet dulu.</Text>
               )}
               <Text style={[financeStyles.muted, { color: colors.textSecondary }]}>
-                Saldo dompet {settlementType(debt.kind) === 'income' ? 'bertambah' : 'berkurang'} {rp(debt.amount)} dan tercatat sebagai {settlementType(debt.kind) === 'income' ? 'pemasukan' : 'pengeluaran'}.
+                Saldo dompet {settlementType(debt.kind) === 'income' ? 'bertambah' : 'berkurang'} {settleMode === 'full' ? rp(remaining) : (parseRupiah(partialAmount) ? rp(parseRupiah(partialAmount)!) : 'Rp0')} dan tercatat sebagai {settlementType(debt.kind) === 'income' ? 'pemasukan' : 'pengeluaran'}.
               </Text>
               <View style={styles.actions}>
-                <ActionButton size="sm" label="Batal" variant="secondary" onPress={() => setSettleId(null)} disabled={saving} />
-                <ActionButton size="sm" label={saving ? 'Menyimpan…' : 'Konfirmasi lunas'} onPress={() => confirmSettle(debt)} disabled={saving || !settleWallet} />
+                <ActionButton size="sm" label={t('common_cancel')} variant="secondary" onPress={() => setSettleId(null)} disabled={saving} />
+                <ActionButton size="sm" label={saving ? t('common_saving') : 'Konfirmasi bayar'} onPress={() => confirmSettle(debt)} disabled={saving || !settleWallet} />
               </View>
             </View>
           ) : (
-            <ActionButton size="sm" label="Tandai lunas" variant="secondary" onPress={() => startSettle(debt)} disabled={saving} icon={<CircleCheck size={16} color={colors.textPrimary} />} />
+            <ActionButton size="sm" label="Bayar / tandai lunas" variant="secondary" onPress={() => startSettle(debt)} disabled={saving} icon={<CircleCheck size={16} color={colors.textPrimary} />} />
           ))}
         </Card>
       </Entrance>
@@ -217,8 +274,41 @@ export default function DebtsScreen({ navigation }: Props) {
 
   return (
     <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
-      <ScreenHeader title={t('debts_title')} onBack={() => navigation.goBack()} action={<ActionButton size="sm" label={formOpen ? t('common_close') : t('common_add')} variant="secondary" onPress={() => { setError(''); setKind(tab); setFormOpen(!formOpen); }} disabled={saving} />} />
-      <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
+      <ScreenHeader
+        title={t('debts_title')}
+        onBack={() => navigation.goBack()}
+        action={(
+          <ActionButton
+            size="sm"
+            label={formOpen ? t('common_close') : t('common_add')}
+            variant="secondary"
+            onPress={() => {
+              setError('');
+              if (formOpen) {
+                setFormOpen(false);
+                setEditingDebt(null);
+              } else {
+                setEditingDebt(null);
+                setKind(tab);
+                setPerson('');
+                setAmount('');
+                setDue('');
+                setNote('');
+                setFormOpen(true);
+              }
+            }}
+            disabled={saving}
+          />
+        )}
+      />
+      <KeyboardAvoidingView style={financeStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}>
+      <ScrollView
+        contentContainerStyle={financeStyles.content}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        showsHorizontalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={loading && debts.length > 0} onRefresh={() => void load(undefined, true)} tintColor={colors.accent} colors={[colors.accent]} />}
+      >
         {!!error && <InlineNotice message={error} />}
         {loading && <ActivityIndicator accessibilityLabel="Memuat catatan" color={colors.accent} />}
 
@@ -226,15 +316,15 @@ export default function DebtsScreen({ navigation }: Props) {
           <Entrance distance={16} scaleFrom={0.97} duration={400} playKey={userId}>
             <GradientCard waveKey={userId}>
               <Text style={[styles.heroLabel, { color: colors.noteSoft }]}>{totals.net < 0 ? 'Utang bersih' : 'Piutang bersih'}</Text>
-              <Nominal value={formatNumber(Math.abs(totals.net))} sign={totals.net < 0 ? '−' : undefined} color={colors.noteInk} max={34} highlight scramble scrambleKey={`${userId}-${totals.net}`} />
+              <Nominal value={showAmounts ? formatNumber(Math.abs(totals.net)) : hiddenMask} sign={totals.net < 0 ? '−' : undefined} color={colors.noteInk} max={34} highlight scramble={showAmounts} scrambleKey={`${userId}-${totals.net}`} />
               <View style={styles.heroRow}>
                 <View style={[styles.heroTile, { backgroundColor: colors.noteTileBg, borderColor: colors.noteTileBorder, borderWidth: colors.sketchInk ? 1.25 : 0 }]}>
                   <Text style={[styles.heroTileLabel, { color: colors.noteSoft, fontFamily: colors.fontMedium }]}>Mereka berutang</Text>
-                  <ScrambleText text={`Rp${formatNumber(totals.owedToMe)}`} delay={200} duration={640} numberOfLines={1} adjustsFontSizeToFit style={[styles.heroTileValue, { color: colors.noteInk, fontFamily: colors.fontBold }]} />
+                  <ScrambleText text={rp(totals.owedToMe)} active={showAmounts} delay={200} duration={640} numberOfLines={1} adjustsFontSizeToFit style={[styles.heroTileValue, { color: colors.noteInk, fontFamily: colors.fontBold }]} />
                 </View>
                 <View style={[styles.heroTile, { backgroundColor: colors.noteTileBg, borderColor: colors.noteTileBorder, borderWidth: colors.sketchInk ? 1.25 : 0 }]}>
                   <Text style={[styles.heroTileLabel, { color: colors.noteSoft, fontFamily: colors.fontMedium }]}>Saya berutang</Text>
-                  <ScrambleText text={`Rp${formatNumber(totals.iOwe)}`} delay={260} duration={640} numberOfLines={1} adjustsFontSizeToFit style={[styles.heroTileValue, { color: colors.noteInk, fontFamily: colors.fontBold }]} />
+                  <ScrambleText text={rp(totals.iOwe)} active={showAmounts} delay={260} duration={640} numberOfLines={1} adjustsFontSizeToFit style={[styles.heroTileValue, { color: colors.noteInk, fontFamily: colors.fontBold }]} />
                 </View>
               </View>
             </GradientCard>
@@ -243,11 +333,13 @@ export default function DebtsScreen({ navigation }: Props) {
 
         {formOpen && (
           <Card style={styles.form}>
-            <Text accessibilityRole="header" style={[styles.formTitle, { color: colors.textPrimary }]}>Catatan baru</Text>
-            <View style={financeStyles.choices}>
-              <Choice label="Piutang · saya meminjamkan" selected={kind === 'lend'} onPress={() => setKind('lend')} disabled={saving} />
-              <Choice label="Utang · saya meminjam" selected={kind === 'borrow'} onPress={() => setKind('borrow')} disabled={saving} />
-            </View>
+            <Text accessibilityRole="header" style={[styles.formTitle, { color: colors.textPrimary }]}>{editingDebt ? t('debt_editTitle') : 'Catatan baru'}</Text>
+            {!editingDebt && (
+              <View style={financeStyles.choices}>
+                <Choice label="Piutang · saya meminjamkan" selected={kind === 'lend'} onPress={() => setKind('lend')} disabled={saving} />
+                <Choice label="Utang · saya meminjam" selected={kind === 'borrow'} onPress={() => setKind('borrow')} disabled={saving} />
+              </View>
+            )}
             <TextField label={kind === 'lend' ? 'Siapa yang berutang?' : 'Utang kepada siapa?'} value={person} onChangeText={(value) => { setPerson(value); setError(''); }} placeholder="Nama teman" maxLength={60} autoCapitalize="words" editable={!saving} />
             <MoneyField label="Nominal" value={amount} onChangeText={(value) => { setAmount(value); setError(''); }} large editable={!saving} />
             <DatePickerField
@@ -262,8 +354,8 @@ export default function DebtsScreen({ navigation }: Props) {
             />
             <TextField label="Catatan (opsional)" value={note} onChangeText={setNote} placeholder="Talangan makan malam" maxLength={200} editable={!saving} />
             <View style={styles.actions}>
-              <ActionButton size="sm" label="Batal" variant="secondary" onPress={() => setFormOpen(false)} disabled={saving} />
-              <ActionButton size="sm" label={saving ? 'Menyimpan…' : 'Simpan catatan'} onPress={create} disabled={saving} />
+              <ActionButton size="sm" label={t('common_cancel')} variant="secondary" onPress={() => { setFormOpen(false); setEditingDebt(null); }} disabled={saving} />
+              <ActionButton size="sm" label={saving ? t('common_saving') : t('common_save')} onPress={() => void saveDebtForm()} disabled={saving} />
             </View>
           </Card>
         )}
@@ -301,6 +393,7 @@ export default function DebtsScreen({ navigation }: Props) {
           </View>
         )}
       </ScrollView>
+      </KeyboardAvoidingView>
       {deleteTarget && <ConfirmDialog title="Hapus catatan?" message={`Catatan ${deleteTarget.person} (${rp(deleteTarget.amount)}) dihapus. Transaksi pelunasan yang sudah tercatat tidak ikut terhapus.`} action="Hapus catatan" busy={saving} onConfirm={remove} onCancel={() => setDeleteTarget(null)} />}
     </SafeAreaView>
   );
@@ -316,7 +409,7 @@ const styles = StyleSheet.create({
   formTitle: { fontFamily: fonts.bold, fontSize: 15.5 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' },
   segment: { flexDirection: 'row', borderRadius: 999, padding: 3 },
-  segmentItem: { flex: 1, minHeight: 36, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
+  segmentItem: { flex: 1, minHeight: 42, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
   segmentText: { fontFamily: fonts.bold, fontSize: 13.5 },
   empty: { gap: 8, alignItems: 'flex-start' },
   emptyIcon: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
@@ -329,6 +422,6 @@ const styles = StyleSheet.create({
   debtName: { fontFamily: fonts.bold, fontSize: 15 },
   debtMeta: { fontFamily: fonts.medium, fontSize: 12 },
   debtAmount: { fontFamily: fonts.bold, fontSize: 14.5, fontVariant: ['tabular-nums'] },
-  iconBtn: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
+  iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   settle: { gap: 10 },
 });

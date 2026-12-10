@@ -129,22 +129,10 @@ export default function AppNavigator({ fontsReady = true }: { fontsReady?: boole
     };
   }, [colors]);
 
-  if (!firebaseConfigured) {
-    return (
-      <View style={[styles.centered, { backgroundColor: colors.bgPrimary }]}>
-        <LogoMark size={56} color={colors.accent} ground={colors.bgPrimary} coinInk={colors.onAccent} />
-        <Text style={[styles.title, { color: colors.textPrimary }]}>UangQ belum terhubung ke Firebase</Text>
-        <Text style={[styles.body, { color: colors.textSecondary }]}>
-          Salin .env.example menjadi .env.local, isi konfigurasi aplikasi web dari Firebase Console, lalu jalankan ulang Expo. Panduannya ada di README.
-        </Text>
-      </View>
-    );
-  }
-
   const ready = initialized && seenIntro !== null && fontsReady;
 
   useEffect(() => {
-    if (!ready || !splashDone || Platform.OS !== 'web' || typeof window === 'undefined') return;
+    if (!firebaseConfigured || !ready || !splashDone || Platform.OS !== 'web' || typeof window === 'undefined') return;
     armWebBackGuard();
     const onPopState = () => {
       if (exitConfirmRef.current) {
@@ -164,7 +152,7 @@ export default function AppNavigator({ fontsReady = true }: { fontsReady?: boole
   }, [ready, splashDone, armWebBackGuard, navigateBackOrConfirm]);
 
   useEffect(() => {
-    if (!ready || !splashDone || Platform.OS !== 'android') return;
+    if (!firebaseConfigured || !ready || !splashDone || Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (exitConfirmRef.current) {
         confirmExit();
@@ -175,6 +163,18 @@ export default function AppNavigator({ fontsReady = true }: { fontsReady?: boole
     });
     return () => sub.remove();
   }, [ready, splashDone, confirmExit, navigateBackOrConfirm]);
+
+  if (!firebaseConfigured) {
+    return (
+      <View style={[styles.centered, { backgroundColor: colors.bgPrimary }]}>
+        <LogoMark size={56} color={colors.accent} ground={colors.bgPrimary} coinInk={colors.onAccent} />
+        <Text style={[styles.title, { color: colors.textPrimary }]}>UangQ belum terhubung ke Firebase</Text>
+        <Text style={[styles.body, { color: colors.textSecondary }]}>
+          Salin .env.example menjadi .env.local, isi konfigurasi aplikasi web dari Firebase Console, lalu jalankan ulang Expo. Panduannya ada di README.
+        </Text>
+      </View>
+    );
+  }
 
   if (!ready || !splashDone) return <Splash onDone={finishSplash} waiting={splashDone && !ready} />;
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { localDraft } from '../lib/localDraft.ts';
+import { localDraft, parseMultiLocalDraft } from '../lib/localDraft.ts';
 
 const categories = {
   income: ['Gaji', 'Bonus', 'Investasi', 'Uang Saku', 'Freelance', 'Hadiah', 'Lainnya'],
@@ -58,4 +58,20 @@ test('supports k shorthand, slang, relative dates, and wallet matching', () => {
   assert.equal(threeDaysAgo.date, '2026-11-29');
   assert.equal(threeDaysAgo.walletId, null);
   assert.equal(threeDaysAgo.category, 'Makanan & Minuman');
+});
+
+test('splits compound phrases into multiple drafts when each segment has an amount', () => {
+  const wallets = [{ id: 'w-bca', name: 'BCA' }];
+  const multi = parseMultiLocalDraft('kopi 25rb sama parkir 5rb pakai BCA', categories, '2026-12-05', wallets);
+  assert.equal(multi.length, 2);
+  assert.equal(multi[0].amount, 25_000);
+  assert.equal(multi[0].category, 'Makanan & Minuman');
+  assert.equal(multi[0].walletId, 'w-bca');
+  assert.equal(multi[1].amount, 5_000);
+  assert.equal(multi[1].category, 'Transportasi');
+  assert.equal(multi[1].walletId, 'w-bca');
+
+  const single = parseMultiLocalDraft('makan nasi padang dan es teh 30rb', categories, '2026-12-05', wallets);
+  assert.equal(single.length, 1);
+  assert.equal(single[0].amount, 30_000);
 });

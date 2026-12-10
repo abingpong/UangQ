@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -13,6 +13,7 @@ import { fonts } from '../constants/type';
 import { useAuth } from '../context/AuthContext';
 import { useCategories } from '../context/CategoriesContext';
 import { useLanguage } from '../context/LanguageContext';
+import { usePrivacy } from '../context/PrivacyContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { fetchAllTransactions } from '../lib/financeData';
@@ -24,14 +25,14 @@ import { parseRupiah } from '../lib/transactionInput';
 import type { HomeStackParamList } from '../navigation/MainTabNavigator';
 
 type Props = NativeStackScreenProps<HomeStackParamList, 'Budgets'>;
-const monthFormat = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' });
-const AMBER = '#D97706';
 
 export default function BudgetsScreen({ navigation }: Props) {
   const { user } = useAuth();
   const { colors, formatNumber } = useTheme();
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
+  const { showAmounts, hiddenMask } = usePrivacy();
   const { showToast } = useToast();
+  const monthFormat = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }), [locale]);
   const { expense: expenseCategories } = useCategories();
   const userId = user?.id;
   const [budgets, setBudgets] = useState<Budget[]>([]);
@@ -77,7 +78,7 @@ export default function BudgetsScreen({ navigation }: Props) {
 
   const summary = useMemo(() => summarizeBudgets(budgets, spending), [budgets, spending]);
   const available = expenseCategories.filter((name) => !budgets.some((budget) => budget.category === name));
-  const toneColor = (tone: BudgetTone) => (tone === 'over' ? colors.red : tone === 'warn' ? AMBER : colors.green);
+  const toneColor = (tone: BudgetTone) => (tone === 'over' ? colors.red : tone === 'warn' ? colors.warning : colors.green);
 
   function openAdd() {
     setEditing(null);
@@ -152,12 +153,19 @@ export default function BudgetsScreen({ navigation }: Props) {
     }
   }
 
-  const rp = (value: number) => `Rp${formatNumber(Math.abs(value))}`;
+  const rp = (value: number) => `Rp${showAmounts ? formatNumber(Math.abs(value)) : hiddenMask}`;
 
   return (
     <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
       <ScreenHeader title={t('budgets_title')} onBack={() => navigation.goBack()} action={<ActionButton size="sm" label={formOpen ? t('common_close') : t('common_add')} variant="secondary" onPress={() => (formOpen ? setFormOpen(false) : openAdd())} disabled={saving || (!formOpen && !available.length)} />} />
-      <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
+      <KeyboardAvoidingView style={financeStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}>
+      <ScrollView
+        contentContainerStyle={financeStyles.content}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        showsHorizontalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={loading && budgets.length > 0} onRefresh={() => void load()} tintColor={colors.accent} colors={[colors.accent]} />}
+      >
         {!!error && <InlineNotice message={error} onRetry={() => void load()} />}
         {loading && <ActivityIndicator accessibilityLabel="Memuat anggaran" color={colors.accent} />}
 
@@ -165,7 +173,7 @@ export default function BudgetsScreen({ navigation }: Props) {
           <Entrance distance={16} scaleFrom={0.97} duration={400} playKey={userId}>
             <GradientCard waveKey={userId}>
               <Text style={[styles.heroLabel, { color: colors.noteSoft }]}>{summary.totalRemaining < 0 ? 'Melebihi anggaran' : 'Sisa anggaran'} · {monthFormat.format(now)}</Text>
-              <Nominal value={formatNumber(Math.abs(summary.totalRemaining))} sign={summary.totalRemaining < 0 ? '−' : undefined} color={colors.noteInk} max={34} highlight scramble scrambleKey={`${userId}-${summary.totalRemaining}`} />
+              <Nominal value={showAmounts ? formatNumber(Math.abs(summary.totalRemaining)) : hiddenMask} sign={summary.totalRemaining < 0 ? '−' : undefined} color={colors.noteInk} max={34} highlight scramble={showAmounts} scrambleKey={`${userId}-${summary.totalRemaining}`} />
               <View style={[styles.heroTrack, { backgroundColor: colors.noteTileBg, borderColor: colors.noteTileBorder, borderWidth: colors.sketchInk ? 1 : 0 }]}>
                 <View style={[styles.heroFill, { backgroundColor: colors.sketchInk ? (colors.noteHighlight ?? '#FCE96A') : colors.noteInk, width: `${Math.min(100, summary.totalLimit > 0 ? (summary.totalSpent / summary.totalLimit) * 100 : 0)}%` }]} />
               </View>
@@ -232,6 +240,7 @@ export default function BudgetsScreen({ navigation }: Props) {
           </View>
         )}
       </ScrollView>
+      </KeyboardAvoidingView>
       {deleteTarget && <ConfirmDialog title="Hapus anggaran?" message={`Batas anggaran ${deleteTarget} dihapus. Transaksinya tetap aman.`} action="Hapus anggaran" busy={saving} onConfirm={remove} onCancel={() => setDeleteTarget(null)} />}
     </SafeAreaView>
   );
@@ -256,6 +265,6 @@ const styles = StyleSheet.create({
   budgetMeta: { fontFamily: fonts.regular, fontSize: 12.5 },
   pill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
   pillText: { fontFamily: fonts.bold, fontSize: 12, fontVariant: ['tabular-nums'] },
-  iconBtn: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
+  iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   budgetFoot: { fontFamily: fonts.medium, fontSize: 12.5 },
 });

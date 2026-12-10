@@ -105,3 +105,38 @@ export function localDraft(
     transcript: text,
   };
 }
+
+/**
+ * Splits a compound phrase (e.g. `"beli kopi 25rb sama parkir 5rb"`) into multiple transaction drafts
+ * ONLY when >= 2 segments each yield a valid Rupiah amount; otherwise returns a single `[localDraft(...)]`.
+ */
+export function parseMultiLocalDraft(
+  phrase: string,
+  categories: { income: string[]; expense: string[] },
+  today: string,
+  wallets?: readonly { id: string; name: string }[],
+): TransactionDraft[] {
+  const trimmed = phrase.trim();
+  if (!trimmed) return [];
+  const parts = trimmed
+    .split(/(?:\s+(?:sama|dan|plus)\s+|;|\n|\s+\+\s+)/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (parts.length >= 2) {
+    const drafts = parts.map((part) => localDraft(part, categories, today, wallets));
+    const withAmount = drafts.filter((d) => d.amount !== null && d.amount > 0);
+    if (withAmount.length >= 2) {
+      // Carry over a detected walletId/date from the full phrase if individual chunks omitted them.
+      const sharedWallet = drafts.find((d) => d.walletId)?.walletId ?? null;
+      const sharedDate = drafts.find((d) => d.date !== today)?.date ?? today;
+      return withAmount.map((d) => ({
+        ...d,
+        walletId: d.walletId ?? sharedWallet,
+        date: d.date === today ? sharedDate : d.date,
+      }));
+    }
+  }
+
+  return [localDraft(trimmed, categories, today, wallets)];
+}

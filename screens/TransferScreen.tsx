@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -166,6 +166,7 @@ export default function TransferScreen({ navigation }: Props) {
   return (
     <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
       <ScreenHeader title={t('transfer_title')} onBack={() => navigation.goBack()} />
+      <KeyboardAvoidingView style={financeStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}>
       <ScrollView contentContainerStyle={financeStyles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}>
         {loading && <ActivityIndicator accessibilityLabel="Memuat dompet" color={colors.accent} />}
         {!loading && active.length < 2 ? (
@@ -266,6 +267,7 @@ export default function TransferScreen({ navigation }: Props) {
           </View>
         )}
       </ScrollView>
+      </KeyboardAvoidingView>
       {!loading && active.length >= 2 && (
         <View style={[styles.stickyFooter, { backgroundColor: colors.bgModal, borderTopColor: colors.border, paddingBottom: Math.max(insets.bottom, 12) }]}>
           <View style={styles.stickyRow}>
@@ -307,7 +309,7 @@ const styles = StyleSheet.create({
   emptyTitle: { fontFamily: fonts.bold, fontSize: 15.5 },
   swapRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   line: { flex: 1, height: StyleSheet.hairlineWidth },
-  swap: { width: 38, height: 38, borderRadius: 19, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  swap: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   preview: { gap: 6 },
   previewTitle: { fontFamily: fonts.semibold, fontSize: 12.5 },
   previewRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
@@ -322,7 +324,7 @@ const styles = StyleSheet.create({
   rowTitle: { fontFamily: fonts.semibold, fontSize: 14 },
   rowMeta: { fontFamily: fonts.regular, fontSize: 11.5 },
   quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: -8 },
-  quickChip: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: radius.chip, borderWidth: 1 },
+  quickChip: { paddingHorizontal: 12, paddingVertical: 8, minHeight: 38, borderRadius: radius.chip, borderWidth: 1, justifyContent: 'center' },
   quickChipText: { fontSize: 12 },
   stickyFooter: { borderTopWidth: 1, paddingHorizontal: 14, paddingTop: 8 },
   stickyRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -330,5 +332,5 @@ const styles = StyleSheet.create({
   stickyAmount: { fontSize: 15, fontVariant: ['tabular-nums'] },
   stickyMeta: { fontSize: 11.5 },
   rowAmount: { fontFamily: fonts.bold, fontSize: 13.5, fontVariant: ['tabular-nums'] },
-  trash: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  trash: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
 });

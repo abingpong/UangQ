@@ -31,8 +31,12 @@ async function preprocessReceiptCanvas(asset: ReceiptImage): Promise<Blob | HTML
   const srcW = img.naturalWidth || asset.width || OCR_MAX_EDGE;
   const srcH = img.naturalHeight || asset.height || OCR_MAX_EDGE;
   const scale = Math.min(1, OCR_MAX_EDGE / Math.max(srcW, srcH));
-  const width = Math.max(1, Math.round(srcW * scale));
-  const height = Math.max(1, Math.round(srcH * scale));
+  const drawW = Math.max(1, Math.round(srcW * scale));
+  const drawH = Math.max(1, Math.round(srcH * scale));
+  const rotation = asset.rotation ?? 0;
+  const isQuarterTurn = rotation === 90 || rotation === 270;
+  const width = isQuarterTurn ? drawH : drawW;
+  const height = isQuarterTurn ? drawW : drawH;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -40,7 +44,14 @@ async function preprocessReceiptCanvas(asset: ReceiptImage): Promise<Blob | HTML
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas tidak tersedia di browser.');
 
-  ctx.drawImage(img, 0, 0, width, height);
+  if (rotation) {
+    ctx.translate(width / 2, height / 2);
+    ctx.rotate((rotation * Math.PI) / 180);
+    ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  } else {
+    ctx.drawImage(img, 0, 0, drawW, drawH);
+  }
 
   try {
     const imgData = ctx.getImageData(0, 0, width, height);

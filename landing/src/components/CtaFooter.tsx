@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { ChevronRight, Download, ExternalLink } from 'lucide-react';
+import { ChevronRight, Download, ExternalLink, QrCode } from 'lucide-react';
 import { APK_DOWNLOAD_URL, APK_FILE_NAME, APK_VERSION_LABEL, APP_WEB_URL } from '../config/appLinks';
 import { useInView } from '../hooks/useInView';
 import { SparkBurst } from './DoodleAccents';
 import { LogoMark } from './Logo';
+import { QrDownloadModal } from './QrDownloadModal';
 
 const FAQS = [
   {
@@ -26,6 +27,7 @@ const FAQS = [
 
 export function CtaFooter() {
   const [openIdx, setOpenIdx] = useState<number>(0);
+  const [qrOpen, setQrOpen] = useState(false);
   const faqReveal = useInView();
   const year = new Date().getFullYear();
 
@@ -69,6 +71,14 @@ export function CtaFooter() {
                 Buka Versi Web
                 <ExternalLink className="h-4 w-4" strokeWidth={1.75} />
               </a>
+              <button
+                type="button"
+                onClick={() => setQrOpen(true)}
+                className="hidden min-h-[44px] items-center justify-center gap-2 rounded-full border border-[var(--border-subtle)] bg-white px-5 py-2.5 text-sm font-bold text-[var(--text-primary)] transition-colors hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)] md:inline-flex"
+              >
+                <QrCode className="h-4 w-4" strokeWidth={1.85} />
+                Scan QR di HP
+              </button>
             </div>
           </div>
 
@@ -135,6 +145,11 @@ export function CtaFooter() {
                   </a>
                 </li>
                 <li>
+                  <a href="#demo" className="transition-colors hover:text-white hover:underline">
+                    Coba Demo
+                  </a>
+                </li>
+                <li>
                   <a href="#tampilan" className="transition-colors hover:text-white hover:underline">
                     Tampilan Layar
                   </a>
@@ -186,6 +201,7 @@ export function CtaFooter() {
           </div>
         </div>
       </div>
+      <QrDownloadModal open={qrOpen} onClose={() => setQrOpen(false)} />
     </footer>
   );
 }

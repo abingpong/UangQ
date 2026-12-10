@@ -1,15 +1,16 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Easing, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Camera, ChevronDown, ChevronRight, ChevronUp, Clock, Compass, Eye, EyeOff, HandCoins, Mic, PenLine, PiggyBank, Plus, RefreshCw, Target, TriangleAlert } from 'lucide-react-native';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, BellRing, Camera, ChevronDown, ChevronRight, ChevronUp, Clock, Compass, Eye, EyeOff, HandCoins, Mic, PenLine, PiggyBank, Plus, RefreshCw, Repeat, Sparkles, Target, TriangleAlert, X } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
 import { ActionButton, Card, InlineNotice, SectionTitle, financeStyles, surfaceWebStyle } from '../components/FinanceUI';
 import { GradientCard, Nominal } from '../components/Money';
 import { ChartBloom, Entrance, ScrambleText } from '../components/RevealMotion';
+import { HomeSkeleton } from '../components/Skeleton';
 import { SketchDivider } from '../components/SketchFrame';
 import { CategoryIcon, categoryLook } from '../components/CategoryIcon';
 import { Donut } from '../components/Donut';
@@ -19,6 +20,7 @@ import { WalletBadge } from '../components/WalletNote';
 import { resolveProvider } from '../constants/theme';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { usePrivacy } from '../context/PrivacyContext';
 import { walletColor, useTheme } from '../context/ThemeContext';
 import type { ThemeColors } from '../context/ThemeContext';
 import { dashboardTourKey, useTour } from '../context/TourContext';
@@ -26,10 +28,14 @@ import { fonts, radius, size } from '../constants/type';
 import { pickWebReceiptImage } from '../lib/capture';
 import { fetchAllTransactions, fetchTransactions, fetchWallets, getCachedAllTransactions, getCachedTransactions, getCachedWallets } from '../lib/financeData';
 import { useCustomCategoryVersion } from '../lib/customCategoryRegistry';
+import { tapLight } from '../lib/haptics';
+import { DEFAULT_REMINDER_CONFIG, shouldShowDailyReminder } from '../lib/reminders';
+import type { ReminderConfig } from '../lib/reminders';
 import { fetchTransferFees, fetchBudgets, fetchDebts, fetchRecurring } from '../lib/toolsData';
 import type { FetchOptions, Transaction, TransactionKind, Wallet } from '../lib/financeData';
-import { buildSmartAlerts } from '../lib/uxHelpers';
-import type { SmartAlert } from '../lib/uxHelpers';
+import { localDateKey } from '../lib/transactionInput';
+import { buildSmartAlerts, computeSafeToSpend } from '../lib/uxHelpers';
+import type { SafeToSpendInsight, SmartAlert } from '../lib/uxHelpers';
 import { WALLET_KIND_LABELS, summarizeWallets } from '../lib/walletSummary';
 import type { WalletLocationItem } from '../lib/walletSummary';
 import type { HomeStackParamList } from '../navigation/MainTabNavigator';
@@ -266,9 +272,7 @@ const CompactWalletRow = memo(function CompactWalletRow({
 });
 
 type Props = NativeStackScreenProps<HomeStackParamList, 'HomeMain'>;
-const dayFormat = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long' });
-const shortDateFormat = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' });
-const monthFormat = new Intl.DateTimeFormat('id-ID', { month: 'long' });
+const REMINDER_KEY = 'uangq_reminder_config';
 
 interface HomeData {
   wallets: Wallet[];
@@ -279,6 +283,7 @@ interface HomeData {
   /** This month's spending per category name. */
   spending: Record<string, number>;
   alerts: SmartAlert[];
+  safeToSpend: SafeToSpendInsight | null;
 }
 
 async function fetchMonthTotal(userId: string, options?: FetchOptions): Promise<Pick<HomeData, 'month' | 'spending'>> {
@@ -321,18 +326,22 @@ function buildInitialHomeData(userId?: string): HomeData | null {
     month[type] += row.amount;
     if (type === 'expense') spending[row.categories!.name] = (spending[row.categories!.name] ?? 0) + row.amount;
   }
-  return { wallets: wallets.filter((w) => !w.archived_at), allWallets: wallets, month, spending, recent: recent.rows, alerts: [] };
+  return { wallets: wallets.filter((w) => !w.archived_at), allWallets: wallets, month, spending, recent: recent.rows, alerts: [], safeToSpend: null };
 }
 
-function greeting(date: Date) {
+function greetingKey(date: Date): 'home_greetingMorning' | 'home_greetingAfternoon' | 'home_greetingEvening' | 'home_greetingNight' {
   const hour = date.getHours();
-  return hour < 11 ? 'Selamat pagi' : hour < 15 ? 'Selamat siang' : hour < 18 ? 'Selamat sore' : 'Selamat malam';
+  if (hour < 11) return 'home_greetingMorning';
+  if (hour < 15) return 'home_greetingAfternoon';
+  if (hour < 18) return 'home_greetingEvening';
+  return 'home_greetingNight';
 }
 
 export default function HomeScreen({ navigation, route }: Props) {
   const { user, profile } = useAuth();
   const { colors, formatNumber } = useTheme();
   const { language, locale, t } = useLanguage();
+  const { showAmounts, toggleShowAmounts, hiddenMask } = usePrivacy();
   useCustomCategoryVersion();
   const { stepIndex, startTour, registerTarget, registerScroller } = useTour();
   const userId = user?.id;
@@ -340,9 +349,10 @@ export default function HomeScreen({ navigation, route }: Props) {
   const [loading, setLoading] = useState(() => !buildInitialHomeData(userId));
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
-  const [showAmounts, setShowAmounts] = useState(true);
   const [showAllWallets, setShowAllWallets] = useState(false);
   const [selectedWalletIdx, setSelectedWalletIdx] = useState<number | null>(null);
+  const [detailWallet, setDetailWallet] = useState<WalletLocationItem<Wallet> | null>(null);
+  const [reminderConfig, setReminderConfig] = useState<ReminderConfig>(DEFAULT_REMINDER_CONFIG);
   const [scrubbingPie, setScrubbingPie] = useState(false);
   const [revealNonce, setRevealNonce] = useState(0);
   const checkedTourFor = useRef<string | null>(null);
@@ -371,7 +381,13 @@ export default function HomeScreen({ navigation, route }: Props) {
     ]).then(([wallets, month, recent, budgets, debts, recurring]) => {
       if (signal.aborted) return;
       const alerts = buildSmartAlerts({ budgets, spending: month.spending, debts, recurring, nowMs: Date.now() });
-      setData({ wallets: wallets.filter((wallet) => !wallet.archived_at), allWallets: wallets, ...month, recent: recent.rows, alerts });
+      const safeToSpend = computeSafeToSpend({
+        budgets,
+        spending: month.spending,
+        monthIncome: month.month.income,
+        monthExpense: month.month.expense,
+      });
+      setData({ wallets: wallets.filter((wallet) => !wallet.archived_at), allWallets: wallets, ...month, recent: recent.rows, alerts, safeToSpend });
     }).catch(() => {
       if (!signal.aborted) setError('Ringkasan belum bisa diperbarui. Periksa koneksi lalu coba lagi.');
     }).finally(() => {
@@ -379,6 +395,22 @@ export default function HomeScreen({ navigation, route }: Props) {
     });
     return () => controller.abort();
   }, [userId, reload]));
+
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    AsyncStorage.getItem(REMINDER_KEY).then((raw) => {
+      if (!active || !raw) return;
+      try {
+        const parsed = JSON.parse(raw) as Partial<ReminderConfig>;
+        if (typeof parsed.enabled === 'boolean' && typeof parsed.time === 'string') {
+          setReminderConfig({ enabled: parsed.enabled, time: parsed.time });
+        }
+      } catch {
+        // Ignore corrupt config.
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []));
 
   useEffect(() => {
     if (!userId || !data || checkedTourFor.current === userId) return;
@@ -412,17 +444,16 @@ export default function HomeScreen({ navigation, route }: Props) {
   }, [registerScroller]);
 
   const refresh = () => {
+    tapLight();
     forceRefreshRef.current = true;
     setRevealNonce((n) => n + 1);
     setReload((version) => version + 1);
   };
-  const toggleShowAmounts = () => {
-    setShowAmounts((prev) => {
-      if (!prev) setRevealNonce((n) => n + 1);
-      return !prev;
-    });
+  const handleToggleAmounts = () => {
+    if (!showAmounts) setRevealNonce((n) => n + 1);
+    toggleShowAmounts();
   };
-  const hidden = '••••••';
+  const hidden = hiddenMask;
   const show = (amount: number) => showAmounts ? formatNumber(Math.abs(amount)) : hidden;
   const revealKey = `${userId ?? 'anon'}-${revealNonce}`;
   const walletSummary = useMemo(() => (data ? summarizeWallets(data.allWallets) : null), [data]);
@@ -459,15 +490,15 @@ export default function HomeScreen({ navigation, route }: Props) {
           <Text style={[styles.avatarText, { color: colors.sketchInk ? '#1F1D1A' : colors.accent, fontFamily: colors.fontDisplay }]}>{(firstName || user?.email || 'U').slice(0, 1).toUpperCase()}</Text>
         </View>
         <View style={styles.hello}>
-          <Text style={[styles.greet, { color: colors.textSecondary, fontFamily: colors.fontMedium }]}>{language === 'id' ? `${greeting(now)}${firstName ? ',' : ''}` : t('home_greetingFallback')}</Text>
+          <Text style={[styles.greet, { color: colors.textSecondary, fontFamily: colors.fontMedium }]}>{`${t(greetingKey(now))}${firstName ? ',' : ''}`}</Text>
           <Text numberOfLines={1} style={[styles.name, { color: colors.textPrimary, fontFamily: colors.fontDisplay }]}>{firstName ? (language === 'id' ? firstName : t('home_greeting', { name: firstName })) : localizedDay.format(now)}</Text>
         </View>
         {data && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Panduan fitur Beranda"
+            accessibilityLabel={t('account_tourTitle')}
             hitSlop={4}
-            onPress={startTour}
+            onPress={() => { tapLight(); startTour(); }}
             style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed ? colors.bgInput : colors.bgCard, borderColor: colors.surfaceBorder, borderWidth: colors.surfaceBorderWidth, borderStyle: colors.surfaceBorderStyle }, surfaceWebStyle(colors)]}
           >
             <Compass size={17} color={colors.accent} />
@@ -476,7 +507,7 @@ export default function HomeScreen({ navigation, route }: Props) {
         {Platform.OS === 'web' && data && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={loading ? 'Memperbarui data' : 'Perbarui data'}
+            accessibilityLabel={loading ? t('common_processing') : t('common_retry')}
             hitSlop={4}
             disabled={loading}
             onPress={refresh}
@@ -496,8 +527,8 @@ export default function HomeScreen({ navigation, route }: Props) {
           <Text style={[styles.balanceLabel, { color: colors.noteSoft, fontFamily: colors.fontSemibold }]}>{t('home_totalBalance')} · {data.wallets.length}</Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={showAmounts ? 'Sembunyikan nominal' : 'Tampilkan nominal'}
-            onPress={toggleShowAmounts}
+            accessibilityLabel={showAmounts ? t('home_hideAmounts') : t('home_showAmounts')}
+            onPress={handleToggleAmounts}
             hitSlop={10}
             style={[
               styles.eye,
@@ -599,9 +630,10 @@ export default function HomeScreen({ navigation, route }: Props) {
     { Icon: Target, label: t('home_toolBudgets'), route: 'Budgets' },
     { Icon: PiggyBank, label: t('home_toolGoals'), route: 'Goals' },
     { Icon: HandCoins, label: t('home_toolDebts'), route: 'Debts' },
+    { Icon: Repeat, label: t('home_toolRecurring'), route: 'Recurring' },
   ] as const;
 
-  const sketchTints = ['#FFFFFF', colors.noteHighlight ?? '#FCE96A', '#DBEAFE', '#FBCFE8'] as const;
+  const sketchTints = ['#FFFFFF', colors.noteHighlight ?? '#FCE96A', '#DBEAFE', '#FBCFE8', '#DCFCE7'] as const;
 
   const tools = (
     <Entrance delay={260} distance={14} duration={380} playKey={userId}>
@@ -738,7 +770,7 @@ export default function HomeScreen({ navigation, route }: Props) {
                       slices={walletPieSlices}
                       size={94}
                       innerRadiusRatio={0.54}
-                      interactionMode="hold"
+                      interactionMode="tap-and-hold"
                       selectedIndex={activeWalletIdx}
                       onChangeSelection={setSelectedWalletIdx}
                       onScrubChange={setScrubbingPie}
@@ -759,7 +791,8 @@ export default function HomeScreen({ navigation, route }: Props) {
                 </View>
               )}
 
-            {visibleWallets.map(({ wallet, colorIndex, balance: bal, share }, index) => {
+            {visibleWallets.map((item, index) => {
+              const { wallet, colorIndex, balance: bal, share } = item;
               const provider = resolveProvider(wallet.provider_code, wallet.name);
               const baseKind = WALLET_KIND_LABELS[wallet.type] ?? 'Dompet';
               const kindText = provider?.region === 'intl' && provider.country && provider.country !== 'Global'
@@ -785,7 +818,7 @@ export default function HomeScreen({ navigation, route }: Props) {
                     hasTopBorder={index > 0 || walletPieSlices.length > 0}
                     highlighted={isHighlighted}
                     colors={colors}
-                    onPress={() => navigation.navigate('Accounts')}
+                    onPress={() => { tapLight(); setDetailWallet(item); }}
                   />
                 </Entrance>
               );
@@ -884,8 +917,8 @@ export default function HomeScreen({ navigation, route }: Props) {
         {data.alerts.map((alert, idx) => {
           const isDanger = alert.severity === 'danger';
           const Icon = isDanger ? TriangleAlert : Clock;
-          const tint = isDanger ? colors.red : '#D97706';
-          const bg = isDanger ? colors.redBg : 'rgba(217, 119, 6, 0.14)';
+          const tint = isDanger ? colors.red : colors.warning;
+          const bg = isDanger ? colors.redBg : colors.warningBg;
           return (
             <Pressable
               key={alert.id}
@@ -912,6 +945,81 @@ export default function HomeScreen({ navigation, route }: Props) {
     </Entrance>
   );
 
+  const lastTxDateKey = useMemo(() => {
+    const first = data?.recent[0]?.transaction_date;
+    if (!first) return null;
+    const d = new Date(first);
+    return Number.isNaN(d.getTime()) ? null : localDateKey(d);
+  }, [data?.recent]);
+
+  const showReminderBanner = useMemo(
+    () => Boolean(data && shouldShowDailyReminder(reminderConfig, lastTxDateKey, now)),
+    [data, reminderConfig, lastTxDateKey],
+  );
+
+  const insightCard = data && (data.safeToSpend || showReminderBanner) && (
+    <Entrance delay={125} distance={12} duration={360} playKey={userId}>
+      <Card padded={false} style={styles.listCard}>
+        {showReminderBanner && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => { tapLight(); navigation.push('TransactionForm', { capture: 'manual', at: Date.now() }); }}
+            style={({ pressed }) => [styles.alertRow, pressed && { backgroundColor: colors.bgInput }]}
+          >
+            <View style={[styles.alertIcon, { backgroundColor: colors.accentSoft }]}>
+              <BellRing size={17} color={colors.accent} />
+            </View>
+            <View style={styles.rowText}>
+              <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>
+                {t('home_reminderBanner')}
+              </Text>
+              <Text numberOfLines={1} style={[styles.rowMeta, { color: colors.textSecondary, fontFamily: colors.fontBody }]}>
+                {t('home_reminderAction')}
+              </Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
+        )}
+        {data.safeToSpend && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              if (data.safeToSpend?.source === 'budgets') navigation.navigate('Budgets');
+              else navigation.getParent()?.navigate('Laporan');
+            }}
+            style={({ pressed }) => [
+              styles.alertRow,
+              showReminderBanner && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+              pressed && { backgroundColor: colors.bgInput },
+            ]}
+          >
+            <View style={[styles.alertIcon, { backgroundColor: colors.greenBg }]}>
+              <Sparkles size={17} color={colors.green} />
+            </View>
+            <View style={styles.rowText}>
+              <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.textPrimary, fontFamily: colors.fontBold }]}>
+                {showAmounts
+                  ? t('home_safeDaily', { amount: formatNumber(data.safeToSpend.dailyLimit) })
+                  : `${t('home_safeDaily', { amount: hiddenMask })}`}
+              </Text>
+              <Text numberOfLines={1} style={[styles.rowMeta, { color: data.safeToSpend.burnDay ? colors.warning : colors.textSecondary, fontFamily: colors.fontBody }]}>
+                {data.safeToSpend.burnDay
+                  ? t('home_safeBurn', { day: data.safeToSpend.burnDay })
+                  : t('home_safeDailyDays', { days: data.safeToSpend.daysLeft })}
+              </Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
+        )}
+      </Card>
+    </Entrance>
+  );
+
+  const detailWalletRecent = useMemo(() => {
+    if (!detailWallet || !data) return [];
+    return data.recent.filter((tx) => tx.account_id === detailWallet.wallet.id).slice(0, 5);
+  }, [detailWallet, data]);
+
   return (
     <SafeAreaView edges={['top']} style={[financeStyles.screen, { backgroundColor: colors.bgScreen }]}>
       <ScrollView
@@ -924,19 +1032,11 @@ export default function HomeScreen({ navigation, route }: Props) {
       >
         {header}
         {!!error && <InlineNotice message={error} onRetry={refresh} />}
-        {loading && !data && (
-          <View style={styles.loading}><ActivityIndicator accessibilityLabel="Memuat Beranda" color={colors.accent} /></View>
-        )}
+        {loading && !data && <HomeSkeleton />}
         {data && (
           <>
             <View ref={(node) => registerTarget('balance', node)} collapsable={false}>
               {balance}
-            </View>
-            {smartAlerts}
-            <View
-              onLayout={(event) => { sectionY.current.wallets = event.nativeEvent.layout.y; }}
-            >
-              {walletBreakdown}
             </View>
             <View
               ref={(node) => registerTarget('quick', node)}
@@ -944,15 +1044,117 @@ export default function HomeScreen({ navigation, route }: Props) {
               style={styles.quickRow}
               onLayout={(event) => { sectionY.current.quick = event.nativeEvent.layout.y; }}
             >
-              {quick('voice', Mic, t('capture_voice'), t('tab_record'), [colors.gradient[0], colors.gradient[2]], 230)}
-              {quick('receipt', Camera, t('capture_receipt'), t('tab_record'), ['#047857', '#0F766E'], 290)}
+              {quick('voice', Mic, t('capture_voice'), t('tab_record'), [colors.gradient[0], colors.gradient[2]], 110)}
+              {quick('receipt', Camera, t('capture_receipt'), t('tab_record'), ['#047857', '#0F766E'], 160)}
             </View>
+            {smartAlerts}
+            {insightCard}
             {tools}
+            <View
+              onLayout={(event) => { sectionY.current.wallets = event.nativeEvent.layout.y; }}
+            >
+              {walletBreakdown}
+            </View>
             {activity}
             {spending}
           </>
         )}
       </ScrollView>
+      {detailWallet && (
+        <Modal visible transparent animationType="fade" onRequestClose={() => setDetailWallet(null)}>
+          <Pressable accessibilityLabel={t('common_close')} style={styles.modalScrim} onPress={() => setDetailWallet(null)} />
+          <View style={styles.modalCenter} pointerEvents="box-none">
+            <View
+              accessibilityViewIsModal
+              style={[
+                styles.walletSheet,
+                {
+                  backgroundColor: colors.bgModal,
+                  borderRadius: colors.cardRadius + 4,
+                  borderColor: colors.surfaceBorderWidth > 0 ? colors.surfaceBorder : colors.border,
+                  borderWidth: Math.max(1, colors.surfaceBorderWidth),
+                },
+                surfaceWebStyle(colors),
+              ]}
+            >
+              <View style={styles.walletSheetHead}>
+                <WalletBadge
+                  type={detailWallet.wallet.type}
+                  color={walletColor(detailWallet.colorIndex)}
+                  providerCode={detailWallet.wallet.provider_code}
+                  walletName={detailWallet.wallet.name}
+                  size={38}
+                />
+                <View style={styles.rowText}>
+                  <Text numberOfLines={1} style={[styles.walletSheetTitle, { color: colors.textPrimary, fontFamily: colors.fontDisplay }]}>
+                    {detailWallet.wallet.name}
+                  </Text>
+                  <Text style={[styles.rowMeta, { color: colors.textSecondary }]}>
+                    {WALLET_KIND_LABELS[detailWallet.wallet.type] ?? 'Dompet'} · {detailWallet.share}%
+                  </Text>
+                </View>
+                <Pressable accessibilityRole="button" accessibilityLabel={t('common_close')} onPress={() => setDetailWallet(null)} hitSlop={8} style={styles.iconButton}>
+                  <X size={18} color={colors.textPrimary} />
+                </Pressable>
+              </View>
+              <Text style={[styles.walletSheetBalance, { color: detailWallet.balance < 0 ? colors.red : colors.textPrimary, fontFamily: colors.fontDisplay }]}>
+                {showAmounts ? `${detailWallet.balance < 0 ? '−' : ''}Rp${formatNumber(Math.abs(detailWallet.balance))}` : `Rp${hidden}`}
+              </Text>
+              {detailWalletRecent.length > 0 && (
+                <View style={styles.walletSheetRecent}>
+                  <Text style={[styles.rowMeta, { color: colors.textSecondary, fontFamily: colors.fontSemibold }]}>
+                    {t('home_walletRecent')}
+                  </Text>
+                  {detailWalletRecent.map((tx) => {
+                    const kind = tx.categories?.type;
+                    return (
+                      <View key={tx.id} style={styles.walletSheetTx}>
+                        <CategoryIcon name={tx.categories?.name} type={kind} size={28} />
+                        <Text numberOfLines={1} style={[styles.rowTitle, { flex: 1, color: colors.textPrimary }]}>
+                          {(showAmounts && tx.notes) || tx.categories?.name || 'Transaksi'}
+                        </Text>
+                        <Text style={[styles.rowAmount, { color: kind === 'income' ? colors.green : colors.red }]}>
+                          {kind === 'income' ? '+' : '−'}{show(Number(tx.amount))}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+              <View style={styles.walletSheetActions}>
+                <ActionButton
+                  size="sm"
+                  label={t('home_recordHere')}
+                  onPress={() => {
+                    const id = detailWallet.wallet.id;
+                    setDetailWallet(null);
+                    navigation.push('TransactionForm', { capture: 'manual', accountId: id, at: Date.now() });
+                  }}
+                />
+                <ActionButton
+                  size="sm"
+                  variant="secondary"
+                  label={t('home_seeHistory')}
+                  onPress={() => {
+                    const id = detailWallet.wallet.id;
+                    setDetailWallet(null);
+                    navigation.navigate('TransactionsList', { accountId: id, at: Date.now() });
+                  }}
+                />
+                <ActionButton
+                  size="sm"
+                  variant="quiet"
+                  label={t('home_manageWallets')}
+                  onPress={() => {
+                    setDetailWallet(null);
+                    navigation.navigate('Accounts');
+                  }}
+                />
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
     </SafeAreaView>
   );
 }
@@ -975,11 +1177,11 @@ const styles = StyleSheet.create({
   hello: { flex: 1, minWidth: 0 },
   greet: { fontFamily: fonts.medium, fontSize: 12 },
   name: { fontFamily: fonts.display, fontSize: 18.5, letterSpacing: -0.4 },
-  iconButton: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  iconButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   loading: { minHeight: 200, alignItems: 'center', justifyContent: 'center' },
   balanceHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   balanceLabel: { fontFamily: fonts.semibold, fontSize: 12.5 },
-  eye: { width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
+  eye: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
   flow: { flexDirection: 'row', gap: 8, marginTop: 10 },
   flowCell: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7, padding: 8, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.14)', minWidth: 0 },
   flowIcon: { width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
@@ -1023,7 +1225,7 @@ const styles = StyleSheet.create({
   spotlightMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
   spotlightVal: { fontFamily: fonts.display, fontSize: 14, fontVariant: ['tabular-nums'] },
   pieHint: { fontFamily: fonts.medium, fontSize: 10, marginTop: 1 },
-  compactWalletRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, paddingVertical: 6, minHeight: 42, position: 'relative', overflow: 'hidden' },
+  compactWalletRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, paddingVertical: 8, minHeight: 46, position: 'relative', overflow: 'hidden' },
   rowHighlightBg: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   rowAccentPill: { position: 'absolute', left: 0, top: 6, bottom: 6, width: 3.5, borderTopRightRadius: 4, borderBottomRightRadius: 4 },
   compactWalletText: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 6 },
@@ -1033,8 +1235,8 @@ const styles = StyleSheet.create({
   compactWalletAmount: { fontFamily: fonts.bold, fontSize: 12.5, fontVariant: ['tabular-nums'] },
   sharePill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.chip },
   sharePillText: { fontFamily: fonts.bold, fontSize: 10.5, fontVariant: ['tabular-nums'] },
-  walletFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', borderTopWidth: StyleSheet.hairlineWidth, minHeight: 36 },
-  footerAction: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, minHeight: 36 },
+  walletFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', borderTopWidth: StyleSheet.hairlineWidth, minHeight: 44 },
+  footerAction: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, minHeight: 44 },
   footerActionText: { fontFamily: fonts.semibold, fontSize: 12 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, minHeight: 46, paddingVertical: 7 },
   rowText: { flex: 1, minWidth: 0, gap: 1 },
@@ -1045,4 +1247,13 @@ const styles = StyleSheet.create({
   emptyTitle: { fontFamily: fonts.bold, fontSize: 16, letterSpacing: -0.2 },
   alertRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, paddingVertical: 9 },
   alertIcon: { width: 30, height: 30, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  modalScrim: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(14,12,40,0.48)' },
+  modalCenter: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 18 },
+  walletSheet: { width: '100%', maxWidth: 380, padding: 18, gap: 12, shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 20, shadowOffset: { width: 0, height: 10 }, elevation: 10 },
+  walletSheetHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  walletSheetTitle: { fontSize: 17 },
+  walletSheetBalance: { fontSize: 26, letterSpacing: -0.6, fontVariant: ['tabular-nums'] },
+  walletSheetRecent: { gap: 8, paddingTop: 4 },
+  walletSheetTx: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  walletSheetActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 4 },
 });

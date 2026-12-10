@@ -156,6 +156,9 @@ export default function WebCameraCapture({ onCapture, onPickGallery, onCancel }:
               <View style={[styles.corner, styles.tr]} />
               <View style={[styles.corner, styles.bl]} />
               <View style={[styles.corner, styles.br]} />
+              <View style={styles.guideCaptionWrap}>
+                <Text style={styles.guideCaption}>Posisikan seluruh nota di dalam bingkai</Text>
+              </View>
             </View>
           )}
           {state.status === 'requesting' && (
@@ -204,7 +207,7 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   title: { fontFamily: fonts.bold, fontSize: 15.5 },
   headActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  iconBtn: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  iconBtn: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   viewport: {
     width: '100%',
     aspectRatio: 3 / 4,
@@ -237,6 +240,23 @@ const styles = StyleSheet.create({
   tr: { top: 0, right: 0, borderTopWidth: 3, borderRightWidth: 3, borderTopRightRadius: 8 },
   bl: { bottom: 0, left: 0, borderBottomWidth: 3, borderLeftWidth: 3, borderBottomLeftRadius: 8 },
   br: { bottom: 0, right: 0, borderBottomWidth: 3, borderRightWidth: 3, borderBottomRightRadius: 8 },
+  guideCaptionWrap: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    bottom: 8,
+    alignItems: 'center',
+  },
+  guideCaption: {
+    color: '#FFFFFF',
+    fontFamily: fonts.semibold,
+    fontSize: 12,
+    backgroundColor: 'rgba(11, 10, 32, 0.6)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
   statusBox: { borderRadius: radius.control, padding: 18, alignItems: 'center', gap: 10 },
   statusText: { fontFamily: fonts.medium, fontSize: 13.5 },
   actions: { gap: 8 },

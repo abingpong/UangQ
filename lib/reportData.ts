@@ -32,6 +32,7 @@ export async function fetchReport(
   range: ReportRange,
   _signal?: AbortSignal,
   force?: boolean,
+  locale = 'id-ID',
 ) {
   const prevRange = shiftReportRange(period, range, -1);
   const [rows, fees, prevRows, prevFees] = await Promise.all([
@@ -44,7 +45,7 @@ export async function fetchReport(
   const transactions: RawReportTransaction[] = [...rows, ...fees].flatMap((row) => row.transaction_date
     ? [{ id: row.id, transaction_date: row.transaction_date, amount: row.amount, notes: row.notes, accounts: row.accounts, categories: row.categories }]
     : []);
-  const built = buildReport(transactions, period, range);
+  const built = buildReport(transactions, period, range, locale);
   let comparison: PeriodComparison | null = null;
   if (prevRows) {
     const currentLite: TxLite[] = built.transactions.map((item) => ({

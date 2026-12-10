@@ -2,11 +2,11 @@
   "expo": {
     "name": "UangQ",
     "slug": "UangQ",
-    "version": "1.0.0",
+    "version": "1.1.1",
     "scheme": "uangq",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "backgroundColor": "#F3F3FA",
     "ios": {
       "supportsTablet": false,
@@ -14,15 +14,17 @@
     },
     "android": {
       "package": "com.uangq.app",
-      "versionCode": 1,
+      "versionCode": 3,
       "adaptiveIcon": {
-        "backgroundColor": "#B4233F",
+        "backgroundColor": "#5B47E0",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false,
+      "predictiveBackGestureEnabled": true,
       "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
@@ -44,7 +46,8 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "UangQ memakai mikrofon untuk merekam transaksi yang Anda ucapkan."
+          "microphonePermission": "UangQ memakai mikrofon untuk merekam transaksi yang Anda ucapkan.",
+          "recordAudioAndroid": true
         }
       ],
       [
@@ -52,7 +55,7 @@
         {
           "cameraPermission": "UangQ memakai kamera untuk memotret struk belanja.",
           "photosPermission": "UangQ membuka galeri untuk memilih foto struk.",
-          "microphonePermission": false
+          "microphonePermission": "UangQ memakai mikrofon untuk merekam transaksi yang Anda ucapkan."
         }
       ],
       "expo-font",

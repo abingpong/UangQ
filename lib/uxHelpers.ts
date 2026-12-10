@@ -191,3 +191,69 @@ export const QUICK_NOTES: Record<'expense' | 'income', readonly string[]> = {
   expense: ['Makan siang', 'Kopi', 'Parkir', 'Bensin', 'Jajan', 'Belanja'],
   income: ['Gaji', 'Transfer masuk', 'Bonus', 'Freelance'],
 };
+
+export interface SafeToSpendInsight {
+  dailyLimit: number;
+  daysLeft: number;
+  remainingPool: number;
+  source: 'budgets' | 'income';
+  /** Projected calendar day of month when total budget runs out at current daily pace, if > limit. */
+  burnDay: number | null;
+}
+
+/**
+ * Computes a calm daily safe-to-spend guideline for the rest of the current month
+ * based on active budgets (preferred) or net monthly cashflow.
+ */
+export function computeSafeToSpend(input: {
+  budgets: readonly { category: string; limit: number }[];
+  spending: Record<string, number>;
+  monthIncome: number;
+  monthExpense: number;
+  now?: Date;
+}): SafeToSpendInsight | null {
+  const now = input.now ?? new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const dayOfMonth = Math.max(1, now.getDate());
+  const daysLeft = Math.max(1, daysInMonth - dayOfMonth + 1);
+
+  if (input.budgets.length > 0) {
+    const totalLimit = input.budgets.reduce((sum, b) => sum + Math.max(0, b.limit), 0);
+    const budgetedSpent = input.budgets.reduce((sum, b) => sum + (input.spending[b.category] ?? 0), 0);
+    if (totalLimit <= 0) return null;
+    const remainingPool = totalLimit - budgetedSpent;
+    const dailyLimit = Math.max(0, Math.floor(remainingPool / daysLeft));
+    const avgDaily = budgetedSpent / dayOfMonth;
+    let burnDay: number | null = null;
+    if (avgDaily > 0 && remainingPool > 0 && budgetedSpent + avgDaily * daysLeft > totalLimit) {
+      const daysUntilEmpty = Math.floor(remainingPool / avgDaily);
+      const projected = dayOfMonth + daysUntilEmpty;
+      if (projected <= daysInMonth) burnDay = projected;
+    }
+    return { dailyLimit, daysLeft, remainingPool, source: 'budgets', burnDay };
+  }
+
+  if (input.monthIncome > 0) {
+    const remainingPool = input.monthIncome - input.monthExpense;
+    const dailyLimit = Math.max(0, Math.floor(remainingPool / daysLeft));
+    return { dailyLimit, daysLeft, remainingPool, source: 'income', burnDay: null };
+  }
+
+  return null;
+}
+
+export function summarizeFilteredTransactions(
+  rows: readonly { amount: number; categories?: { type?: string } | null }[],
+): { count: number; income: number; expense: number; net: number } {
+  let income = 0;
+  let expense = 0;
+  for (const row of rows) {
+    const val = Math.abs(Number(row.amount));
+    if (!Number.isFinite(val)) continue;
+    if (row.categories?.type === 'income') income += val;
+    else if (row.categories?.type === 'expense') expense += val;
+  }
+  return { count: rows.length, income, expense, net: income - expense };
+}
