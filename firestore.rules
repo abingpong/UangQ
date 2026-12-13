@@ -8,15 +8,25 @@ service cloud.firestore {
     function signedIn() { return request.auth != null; }
     function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
     function isMoney(value) { return value is int && value >= -9007199254740991 && value <= 9007199254740991; }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     match /users/{uid} {
       function validProfile(data) {
         return data.keys().hasOnly(['name', 'email', 'setupDone', 'createdAt'])
           && data.get('setupDone', false) is bool
-          && (data.get('name', null) == null || (data.name is string && data.name.size() <= 40));
+          && (data.get('name', null) == null || (data.name is string && data.name.size() <= 40))
+          && (data.get('email', null) == null || (data.email is string && data.email.size() <= 254))
+          && data.createdAt is timestamp;
       }
 
       allow read: if isOwner(uid);
-      allow create, update: if isOwner(uid) && validProfile(request.resource.data);
+      allow create: if isOwner(uid) && validProfile(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+      allow update: if isOwner(uid) && validProfile(request.resource.data)
+        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
 
       function accountPath(id) { return /databases/$(database)/documents/users/$(uid)/accounts/$(id); }
       // The wallet's balance after this commit equals its balance before plus the change.
@@ -28,12 +38,15 @@ service cloud.firestore {
           return data.keys().hasOnly(['name', 'type', 'providerCode', 'balance', 'archivedAt', 'createdAt'])
             && data.name is string && data.name.trim().size() > 0 && data.name.size() <= 80
             && data.type in ['cash', 'bank', 'ewallet', 'investment']
-            && (data.providerCode == null || data.providerCode is string)
+            && (data.get('providerCode', null) == null || (data.providerCode is string && data.providerCode.size() <= 64))
             && isMoney(data.balance)
-            && (data.archivedAt == null || data.archivedAt is timestamp);
+            && (data.archivedAt == null || data.archivedAt is timestamp)
+            && data.createdAt is timestamp;
         }
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid) && validAccount(request.resource.data) && request.resource.data.archivedAt == null;
+        allow create: if isOwner(uid) && validAccount(request.resource.data)
+          && request.resource.data.archivedAt == null
+          && request.resource.data.createdAt == request.time;
         allow update: if isOwner(uid) && validAccount(request.resource.data)
           && (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archivedAt', 'balance'])
@@ -44,19 +57,26 @@ service cloud.firestore {
       match /transactions/{transactionId} {
         function validTransaction(data) {
           return data.keys().hasOnly(['accountId', 'accountName', 'category', 'type', 'amount', 'notes', 'date', 'createdAt', 'updatedAt'])
-            && data.accountId is string && exists(accountPath(data.accountId))
-            && data.accountName is string
+            && data.accountId is string && data.accountId.size() > 0 && data.accountId.size() <= 128 && exists(accountPath(data.accountId))
+            && data.accountName is string && data.accountName.size() <= 120
             && data.category is string && data.category.size() > 0 && data.category.size() <= 40
             && data.type in ['income', 'expense']
             && data.amount is int && data.amount > 0 && data.amount <= 9007199254740991
             && (data.notes == null || (data.notes is string && data.notes.size() <= 300))
-            && data.date is timestamp && data.date <= request.time + duration.value(1, 'd');
+            && data.date is timestamp && data.date <= request.time + duration.value(1, 'd')
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
         }
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) && validTransaction(request.resource.data)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
           && moved(request.resource.data.accountId, signedAmount(request.resource.data));
         allow delete: if isOwner(uid) && moved(resource.data.accountId, -signedAmount(resource.data));
-        allow update: if isOwner(uid) && validTransaction(request.resource.data) && (
+        allow update: if isOwner(uid) && validTransaction(request.resource.data)
+          && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+          && request.resource.data.updatedAt == request.time
+          && (
           (request.resource.data.accountId == resource.data.accountId
             && moved(resource.data.accountId, signedAmount(request.resource.data) - signedAmount(resource.data)))
           || (request.resource.data.accountId != resource.data.accountId
@@ -215,11 +235,12 @@ service cloud.firestore {
       // Daily AI quota counter (max 15 requests per day; delete blocked to prevent reset).
       match /aiQuota/{dateKey} {
         function validAiQuota(data) {
-          return dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          return dateKey.matches('^20[0-9]{2}-[0-9]{2}-[0-9]{2}$')
             && data.keys().hasOnly(['count', 'date', 'updatedAt'])
             && data.date is string && data.date == dateKey
             && data.count is int && data.count >= 1 && data.count <= 15
-            && data.updatedAt is timestamp;
+            && data.updatedAt is timestamp
+            && data.updatedAt == request.time;
         }
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) && validAiQuota(request.resource.data)

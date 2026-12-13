@@ -53,10 +53,54 @@ export const usePinLock = () => useContext(PinLockContext);
 const storageKey = (uid: string) => `uangq_pin_v1:${uid}`;
 const biometricKey = (uid: string) => `uangq_biometric_v1:${uid}`;
 
-interface StoredPin { salt: string; hash: string }
+interface StoredPin {
+  salt: string;
+  hash: string;
+  version?: 1 | 2;
+  kdf?: 'pbkdf2' | 'iter-sha256';
+  iterations?: number;
+}
 
-async function hashPin(pin: string, salt: string) {
-  return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, `${salt}:${pin}`);
+const PIN_PBKDF2_ITERATIONS = 100_000;
+const PIN_SHA_ITERATIONS = 2_000;
+
+function timingSafeEqualHex(a: string, b: string) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function derivePinHash(
+  pin: string,
+  salt: string,
+  version: 1 | 2 = 2,
+  kdf?: 'pbkdf2' | 'iter-sha256',
+  iterations?: number,
+): Promise<{ hash: string; version: 1 | 2; kdf?: 'pbkdf2' | 'iter-sha256'; iterations?: number }> {
+  if (version === 1) {
+    const hash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, `${salt}:${pin}`);
+    return { hash, version: 1 };
+  }
+  const subtle = typeof globalThis !== 'undefined' ? globalThis.crypto?.subtle : undefined;
+  if (subtle && (kdf === 'pbkdf2' || !kdf)) {
+    const rounds = iterations ?? PIN_PBKDF2_ITERATIONS;
+    const enc = new TextEncoder();
+    const keyMaterial = await subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+    const bits = await subtle.deriveBits(
+      { name: 'PBKDF2', salt: enc.encode(salt), iterations: rounds, hash: 'SHA-256' },
+      keyMaterial,
+      256,
+    );
+    const hash = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('');
+    return { hash, version: 2, kdf: 'pbkdf2', iterations: rounds };
+  }
+  const rounds = iterations ?? PIN_SHA_ITERATIONS;
+  let digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, `uangq-pin-v2:${salt}:${pin}`);
+  for (let i = 1; i < rounds; i += 1) {
+    digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, `${digest}:${salt}:${i}`);
+  }
+  return { hash: digest, version: 2, kdf: 'iter-sha256', iterations: rounds };
 }
 
 const randomSalt = () => Array.from(Crypto.getRandomBytes(16), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -96,7 +140,14 @@ export function PinLockProvider({ children }: { children: React.ReactNode }) {
       let parsed: StoredPin | null = null;
       try {
         const value = raw ? JSON.parse(raw) : null;
-        if (value && typeof value.salt === 'string' && typeof value.hash === 'string') parsed = value;
+        if (
+          value &&
+          typeof value.salt === 'string' &&
+          typeof value.hash === 'string' &&
+          (value.version === undefined || value.version === 1 || value.version === 2)
+        ) {
+          parsed = value;
+        }
       } catch {
         parsed = null;
       }
@@ -145,13 +196,24 @@ export function PinLockProvider({ children }: { children: React.ReactNode }) {
 
   const verifyPin = useCallback(async (pin: string) => {
     if (!stored || !isValidPin(pin)) return false;
-    return (await hashPin(pin, stored.salt)) === stored.hash;
-  }, [stored]);
+    const version: 1 | 2 = stored.version === 2 ? 2 : 1;
+    const derived = await derivePinHash(pin, stored.salt, version, stored.kdf, stored.iterations);
+    const matched = timingSafeEqualHex(derived.hash, stored.hash);
+    if (matched && version === 1 && userId) {
+      const upgradedSalt = randomSalt();
+      const upgraded = await derivePinHash(pin, upgradedSalt, 2);
+      const next: StoredPin = { salt: upgradedSalt, ...upgraded };
+      AsyncStorage.setItem(storageKey(userId), JSON.stringify(next)).catch(() => {});
+      setStored(next);
+    }
+    return matched;
+  }, [stored, userId]);
 
   const setPin = useCallback(async (pin: string) => {
     if (!userId || !isValidPin(pin)) throw new Error('PIN harus 6 angka.');
     const salt = randomSalt();
-    const next: StoredPin = { salt, hash: await hashPin(pin, salt) };
+    const derived = await derivePinHash(pin, salt, 2);
+    const next: StoredPin = { salt, ...derived };
     await AsyncStorage.setItem(storageKey(userId), JSON.stringify(next));
     setStored(next);
     setLocked(false);

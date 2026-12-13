@@ -121,36 +121,39 @@ export async function consumeAiQuota(userId?: string): Promise<AiQuotaStatus> {
     throw new AiQuotaError(initialStatus.reason, initialStatus);
   }
 
+  if (!userId || !db) {
+    throw new Error('Masuk ke akun terlebih dahulu untuk menggunakan fitur baca AI.');
+  }
+
   let nextUsed = entry.used + 1;
-  if (userId && db) {
-    const ref = doc(db, 'users', userId, 'aiQuota', date);
-    try {
-      nextUsed = await runTransaction(db, async (tx) => {
-        const snap = await tx.get(ref);
-        const current = snap.exists() ? Math.max(0, Number(snap.data()?.count ?? 0) || 0) : 0;
-        if (current >= AI_DAILY_LIMIT) {
-          const exhausted = evaluateAiQuota(current, AI_DAILY_LIMIT, entry.lastCallAt, Date.now(), date, entry.recentCalls, AI_RPM_LIMIT);
-          const updatedEntry: QuotaCacheEntry = { ...entry, used: current, synced: true };
-          persistLocalEntry(uidKey, updatedEntry);
-          throw new AiQuotaError('daily_limit', exhausted);
-        }
-        const target = current + 1;
-        if (!snap.exists()) {
-          tx.set(ref, { count: 1, date, updatedAt: serverTimestamp() });
-        } else {
-          tx.update(ref, { count: target, date, updatedAt: serverTimestamp() });
-        }
-        return target;
-      });
-    } catch (error) {
-      if (error instanceof AiQuotaError) throw error;
-      const code = (error as { code?: string })?.code;
-      if (code === 'permission-denied') {
-        const exhausted = evaluateAiQuota(AI_DAILY_LIMIT, AI_DAILY_LIMIT, entry.lastCallAt, Date.now(), date, entry.recentCalls, AI_RPM_LIMIT);
-        persistLocalEntry(uidKey, { ...entry, used: AI_DAILY_LIMIT, synced: true });
+  const ref = doc(db, 'users', userId, 'aiQuota', date);
+  try {
+    nextUsed = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      const current = snap.exists() ? Math.max(0, Number(snap.data()?.count ?? 0) || 0) : 0;
+      if (current >= AI_DAILY_LIMIT) {
+        const exhausted = evaluateAiQuota(current, AI_DAILY_LIMIT, entry.lastCallAt, Date.now(), date, entry.recentCalls, AI_RPM_LIMIT);
+        const updatedEntry: QuotaCacheEntry = { ...entry, used: current, synced: true };
+        persistLocalEntry(uidKey, updatedEntry);
         throw new AiQuotaError('daily_limit', exhausted);
       }
+      const target = current + 1;
+      if (!snap.exists()) {
+        tx.set(ref, { count: 1, date, updatedAt: serverTimestamp() });
+      } else {
+        tx.update(ref, { count: target, date, updatedAt: serverTimestamp() });
+      }
+      return target;
+    });
+  } catch (error) {
+    if (error instanceof AiQuotaError) throw error;
+    const code = (error as { code?: string })?.code;
+    if (code === 'permission-denied') {
+      const exhausted = evaluateAiQuota(AI_DAILY_LIMIT, AI_DAILY_LIMIT, entry.lastCallAt, Date.now(), date, entry.recentCalls, AI_RPM_LIMIT);
+      persistLocalEntry(uidKey, { ...entry, used: AI_DAILY_LIMIT, synced: true });
+      throw new AiQuotaError('daily_limit', exhausted);
     }
+    throw new Error('Kuota AI tidak dapat diverifikasi saat ini. Periksa koneksi lalu coba lagi atau pakai mode lokal.');
   }
 
   const completedAt = Date.now();
