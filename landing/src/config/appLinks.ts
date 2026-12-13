@@ -1,4 +1,4 @@
-export const APP_WEB_URL = 'https://uangq-bqz8b.firebaseapp.com/';
+export const APP_WEB_URL = 'https://uangq.web.app/';
 
 const envApkUrl = (import.meta.env.VITE_APK_DOWNLOAD_URL as string | undefined)?.trim();
 const envApkVersion = (import.meta.env.VITE_APK_VERSION as string | undefined)?.trim();
